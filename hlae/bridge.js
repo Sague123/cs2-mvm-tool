@@ -15,7 +15,7 @@
 
 {
 	const ID = 'cs2-mvm-tool/bridge';
-	const BRIDGE_VERSION = '0.3.0';
+	const BRIDGE_VERSION = '0.4.0';
 	// 127.0.0.1, а не localhost: на Windows localhost может резолвиться в ::1.
 	const WS_ADDRESS = 'ws://127.0.0.1:31337/mirv?hlae=1';
 
@@ -418,7 +418,10 @@
 			camera.prepared = CameraEval.prepare(keys);
 			camera.range = CameraEval.range(keys);
 		}
-		if (typeof msg.enabled === 'boolean') camera.enabled = msg.enabled;
+		if (typeof msg.enabled === 'boolean') {
+			if (render) render.cameraBefore = msg.enabled;
+			else camera.enabled = msg.enabled;
+		}
 		if (typeof msg.holdEnds === 'boolean') camera.holdEnds = msg.holdEnds;
 	}
 
@@ -456,6 +459,113 @@
 			cp.add(t / TICKRATE + timeOffset, new AdvancedfxCampathValue(new AdvancedfxMathVector3(v.x, v.y, v.z), q, v.fov, false));
 		}
 		exec('mirv_campath draw enabled 1');
+	}
+
+	// ---------------------------------------------------------------------
+	// Очередь рендера: сегменты пишутся по очереди через mirv_streams
+	// ---------------------------------------------------------------------
+	const RENDER_FAST = 8; // скорость «догонки» до начала сегмента
+	const RENDER_SEEK_TIMEOUT_MS = 30000;
+	let render = null;
+
+	function renderSend(extra) {
+		const it = render && render.items[render.i];
+		conn.send({
+			type: 'renderProgress',
+			index: render ? render.i : null,
+			total: render ? render.items.length : 0,
+			name: it ? it.name : null,
+			phase: render ? render.phase : 'idle',
+			tick: safe(() => mirv.getDemoTick(), null),
+			...extra
+		});
+	}
+
+	function renderStart(msg) {
+		const items = (Array.isArray(msg.items) ? msg.items : [])
+			.map((x, i) => ({
+				name: String(x.name || 'segment_' + (i + 1)).replace(/[^A-Za-z0-9_\-.]/g, '_'),
+				from: Math.max(0, Math.floor(Number(x.from))),
+				in: Math.floor(Number(x.in)),
+				out: Math.floor(Number(x.out)),
+				camera: x.camera === true,
+				fast: x.fast === true
+			}))
+			.filter((x) => Number.isFinite(x.in) && Number.isFinite(x.out) && x.out > x.in && x.from <= x.in);
+		if (items.length === 0) {
+			conn.send({ type: 'renderDone', ok: false, error: 'нет сегментов' });
+			return;
+		}
+		const st = msg.settings || {};
+		if (st.recordName) exec('mirv_streams record name "' + String(st.recordName).replace(/"/g, '') + '"');
+		if (st.fps) exec('mirv_streams record fps ' + Math.max(1, Number(st.fps) || 60));
+		exec('mirv_streams record screen enabled 1');
+		if (st.preset) exec('mirv_streams record screen settings ' + String(st.preset).replace(/[^A-Za-z0-9_]/g, ''));
+		exec('mirv_streams record startMovieWav ' + (st.wav ? 1 : 0));
+		render = { items, i: 0, phase: 'seek', phaseAt: nowMs(), cameraBefore: camera.enabled, recorded: 0 };
+		renderSend();
+	}
+
+	function renderFinish(ok, error) {
+		if (!render) return;
+		if (render.phase === 'recording') exec('mirv_streams record end');
+		exec('demo_timescale 1');
+		exec('demo_pause');
+		camera.enabled = render.cameraBefore;
+		const recorded = render.recorded;
+		render = null;
+		conn.send({ type: 'renderDone', ok, recorded, error: error || null });
+	}
+
+	function setPhase(phase) {
+		render.phase = phase;
+		render.phaseAt = nowMs();
+		renderSend();
+	}
+
+	function updateRender() {
+		if (!render) return;
+		const it = render.items[render.i];
+		const tick = safe(() => mirv.getDemoTick(), null);
+		switch (render.phase) {
+			case 'seek':
+				exec('mirv_skip tick to ' + it.from);
+				exec('demo_resume');
+				exec('demo_timescale ' + (it.fast ? RENDER_FAST : 1));
+				setPhase('seeking');
+				break;
+			case 'seeking':
+				if (nowMs() - render.phaseAt > RENDER_SEEK_TIMEOUT_MS) {
+					renderFinish(false, 'не удалось перемотать к сегменту ' + it.name);
+					return;
+				}
+				if (tick !== null && tick >= it.from - 256 && tick < it.in) setPhase('approach');
+				else if (tick !== null && tick >= it.in && tick < it.in + 32 && Math.abs(tick - it.from) < 300) setPhase('approach');
+				break;
+			case 'approach':
+				if (tick === null) return;
+				if (it.fast && tick >= it.in - 96) exec('demo_timescale 1');
+				if (tick >= it.in) {
+					camera.enabled = it.camera;
+					exec('mirv_streams record take "' + it.name + '"');
+					exec('mirv_streams record start');
+					setPhase('recording');
+				}
+				break;
+			case 'recording':
+				if (tick !== null && tick >= it.out) {
+					exec('mirv_streams record end');
+					render.recorded++;
+					if (render.i + 1 >= render.items.length) {
+						render.phase = 'done';
+						renderFinish(true);
+					} else {
+						render.i++;
+						setPhase('seek');
+					}
+				}
+				break;
+		}
 	}
 
 	// ---------------------------------------------------------------------
@@ -510,6 +620,13 @@
 			case 'config':
 				if (typeof msg.clearDeathmsgOnRoundStart === 'boolean')
 					config.clearDeathmsgOnRoundStart = msg.clearDeathmsgOnRoundStart;
+				break;
+			case 'render':
+				if (msg.cmd === 'start') {
+					if (render) renderFinish(false, 'перезапуск');
+					prime = null;
+					renderStart(msg);
+				} else if (msg.cmd === 'cancel') renderFinish(false, 'остановлено');
 				break;
 			case 'camera':
 				if (msg.cmd === 'set') cameraSet(msg);
@@ -659,6 +776,7 @@
 					}
 				}
 				updatePrime();
+				updateRender();
 				maybeSendState();
 				conn.flush();
 			}

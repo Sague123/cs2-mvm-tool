@@ -23,8 +23,48 @@ const app = {
 	primeEnabled: () => false
 };
 
-// Шина сообщений от сервера: панели (skins.js, killfeed.js, world.js) подписываются на типы.
+// Шина сообщений от сервера: панели (skins.js, killfeed.js, world.js, …) подписываются на типы.
 const bus = new EventTarget();
+
+// ---------------------------------------------------------------------------
+// Проект: <демка>.dem.mvm.json рядом с демкой (через сервер).
+// Модули регистрируют свои части: app.projectParts.camera = { get(), set(data) }.
+// ---------------------------------------------------------------------------
+app.projectParts = {};
+let projectLoadedFor = null;
+let projectSaveTimer = null;
+
+function projectDemoPath() {
+	return (app.timeline && app.timeline.path) || (app.hello && (app.hello.demoPathResolved || app.hello.demoPath)) || null;
+}
+
+function saveProjectSoon() {
+	clearTimeout(projectSaveTimer);
+	projectSaveTimer = setTimeout(() => {
+		const p = projectDemoPath();
+		if (!p || projectLoadedFor !== p) return; // не перезаписываем проект, пока он не загружен
+		const data = { version: 1 };
+		for (const [name, part] of Object.entries(app.projectParts)) data[name] = part.get();
+		send({ type: 'projectSave', path: p, data });
+	}, 800);
+}
+app.saveProjectSoon = saveProjectSoon;
+
+function maybeLoadProject() {
+	const p = projectDemoPath();
+	if (!p || projectLoadedFor === p) return;
+	send({ type: 'projectLoad', path: p });
+}
+
+bus.addEventListener('snapshot', maybeLoadProject);
+bus.addEventListener('project', (e) => {
+	const d = e.detail;
+	if (d.path !== projectDemoPath()) return;
+	projectLoadedFor = d.path;
+	const data = d.data || {};
+	for (const [name, part] of Object.entries(app.projectParts)) part.set(data[name] || null);
+	if (d.data) log(`Проект загружен: ${d.file}`, 'out');
+});
 
 const $ = (id) => document.getElementById(id);
 
@@ -467,6 +507,34 @@ function draw() {
 	}
 
 	ctx.textBaseline = 'middle';
+
+	// Сегменты: фон, полоска снизу и название
+	if (app.segments) {
+		for (const sg of app.segments.items) {
+			const x1 = xOf(sg.in, r, w);
+			const x2 = xOf(sg.out, r, w);
+			if (x2 < 0 || x1 > w) continue;
+			const active = app.segments.rendering && app.segments.items[app.segments.renderIndex] === sg;
+			ctx.fillStyle = active ? '#ff5a3622' : '#3fb95012';
+			ctx.fillRect(x1, 0, Math.max(1, x2 - x1), h - 20);
+			ctx.fillStyle = active ? '#ff5a36' : '#3fb950aa';
+			ctx.fillRect(x1, h - 22, Math.max(2, x2 - x1), 3);
+			if (x2 - x1 > 46) {
+				ctx.fillStyle = '#3fb950';
+				ctx.fillText(sg.name, x1 + 3, 40);
+			}
+		}
+		if (app.segments.pendingIn != null) {
+			const x = xOf(app.segments.pendingIn, r, w);
+			ctx.strokeStyle = '#3fb950';
+			ctx.setLineDash([4, 3]);
+			ctx.beginPath();
+			ctx.moveTo(x, 0);
+			ctx.lineTo(x, h - 20);
+			ctx.stroke();
+			ctx.setLineDash([]);
+		}
+	}
 
 	// Раунды: заливка от round_start до round_end цветом победителя
 	if (f.rounds) {

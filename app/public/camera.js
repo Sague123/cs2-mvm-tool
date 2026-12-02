@@ -17,8 +17,6 @@
 		nextId: 1,
 		visible: new Set(['x', 'y', 'z']),
 		graphView: null, // { start, end } в тиках; null = авто
-		projectPath: null,
-		loadedFor: null
 	};
 	app.camera = cam;
 
@@ -48,7 +46,6 @@
 
 	let syncTimer = null;
 	let pathTimer = null;
-	let saveTimer = null;
 
 	// Вызывать после любого изменения ключей / настроек.
 	cam.changed = (opts = {}) => {
@@ -59,10 +56,7 @@
 			clearTimeout(pathTimer);
 			pathTimer = setTimeout(() => send({ type: 'camera', cmd: 'drawPath', enabled: true, step: 4 }), 300);
 		}
-		if (!opts.noSave) {
-			clearTimeout(saveTimer);
-			saveTimer = setTimeout(saveProject, 800);
-		}
+		if (!opts.noSave) app.saveProjectSoon();
 		render();
 	};
 
@@ -127,40 +121,18 @@
 	};
 
 	// ---------------------------------------------------------------------
-	// Проект: файл <демка>.mvm.json рядом с демкой (через сервер)
+	// Проект (сохранение — app.js)
 	// ---------------------------------------------------------------------
-	function demoPathForProject() {
-		return (app.timeline && app.timeline.path) || (app.hello && (app.hello.demoPathResolved || app.hello.demoPath)) || null;
-	}
-
-	function saveProject() {
-		const p = demoPathForProject();
-		if (!p) return;
-		send({ type: 'projectSave', path: p, data: { version: 1, camera: { keys: plainKeys(), holdEnds: cam.holdEnds } } });
-	}
-
-	function maybeLoadProject() {
-		const p = demoPathForProject();
-		if (!p || cam.loadedFor === p) return;
-		cam.loadedFor = p;
-		send({ type: 'projectLoad', path: p });
-	}
-
-	bus.addEventListener('snapshot', maybeLoadProject);
-	bus.addEventListener('project', (e) => {
-		const d = e.detail;
-		if (d.path !== demoPathForProject()) return;
-		cam.projectPath = d.file || null;
-		if (d.data && d.data.camera) {
-			loadKeys(d.data.camera.keys);
-			cam.holdEnds = !!d.data.camera.holdEnds;
+	app.projectParts.camera = {
+		get: () => ({ keys: plainKeys(), holdEnds: cam.holdEnds }),
+		set: (data) => {
+			loadKeys((data && data.keys) || []);
+			cam.holdEnds = !!(data && data.holdEnds);
 			$('camHold').checked = cam.holdEnds;
-			log(`Проект загружен: ${cam.keys.length} ключей камеры`, 'out');
 			cam.changed({ noSave: true });
-		} else {
-			render();
 		}
-	});
+	};
+
 	bus.addEventListener('hlae', (e) => {
 		if (e.detail.connected) setTimeout(syncToGame, 300);
 	});

@@ -22,6 +22,8 @@
 | `primed` | `ok`, `tick` | «догонка» (`seekPrimed`) завершена |
 | `cameraKey` | `tick` (дробный), `view: {x, y, z, pitch, yaw, roll, fov}` | ключ камеры (кнопка в UI или `mvm_cam_key`) |
 | `cameraState` | `enabled` | камеру переключили командой `mvm_cam_toggle` |
+| `renderProgress` | `index`, `total`, `name`, `phase` (`seek`/`seeking`/`approach`/`recording`), `tick` | ход очереди рендера |
+| `renderDone` | `ok`, `recorded`, `error` | очередь рендера завершена / остановлена |
 | `error` | `message` | ошибка разбора команды |
 
 Пересылаемые события: `player_death`, `round_start`, `round_freeze_end`, `round_end`,
@@ -64,6 +66,8 @@
 | `camera` | `cmd: 'set'`, `keys`, `enabled`, `holdEnds` | ключи камеры; мост считает вид каждый кадр (`camera-eval.js`) |
 | `camera` | `cmd: 'captureKey'` | прислать `cameraKey` для текущего вида |
 | `camera` | `cmd: 'drawPath'`, `enabled`, `step` | нарисовать путь через основной `mirv_campath` (заменяет его ключи) |
+| `render` | `cmd: 'start'`, `items: [{name, from, in, out, camera, fast}]`, `settings: {recordName, fps, preset, wav}` | очередь рендера: для каждого — перемотка на `from` (×8, если `fast`), `record take <name>` + `record start` на `in`, `record end` на `out` |
+| `render` | `cmd: 'cancel'` | остановить очередь (`record end`, если идёт запись) |
 | `seekPrimed` | `fromTick`, `toTick`, `speed`, `pause` | «догонка»: `mirv_deathmsg clear`, перемотка на `fromTick`, проигрывание ×8 до `toTick`, затем скорость `speed` и пауза |
 
 Выполняет сам сервер:

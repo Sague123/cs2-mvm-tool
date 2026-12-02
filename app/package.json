@@ -1,6 +1,6 @@
 {
 	"name": "cs2-mvm-tool",
-	"version": "0.3.0",
+	"version": "0.4.0",
 	"description": "Интерфейс для работы с демками CS2 поверх HLAE: таймлайн событий, управление демкой",
 	"type": "module",
 	"private": true,

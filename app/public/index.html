@@ -9,7 +9,7 @@
 	</head>
 	<body>
 		<header class="topbar">
-			<div class="brand">CS2 MVM Tool <span class="ver">v0.2</span></div>
+			<div class="brand">CS2 MVM Tool <span class="ver">v0.4</span></div>
 			<div id="hlaeStatus" class="pill off" title="Статус подключения игры">HLAE: нет связи</div>
 			<div id="appStatus" class="pill off" title="Связь интерфейса с сервером">Сервер: нет связи</div>
 			<div id="timelineStatus" class="pill muted-pill" title="Откуда таймлайн">Таймлайн: по ходу</div>
@@ -85,6 +85,7 @@
 					<button class="tab active" data-tab="events">События <span id="eventCount" class="muted"></span></button>
 					<button class="tab" data-tab="skins">Скины</button>
 					<button class="tab" data-tab="killfeed">Киллфид</button>
+					<button class="tab" data-tab="segments">Сегменты <span id="segCount" class="muted"></span></button>
 					<button class="tab" data-tab="camera">Камера <span id="camCount" class="muted"></span></button>
 					<button class="tab" data-tab="world">Мир</button>
 				</nav>
@@ -152,6 +153,68 @@
 						демка перематывается к началу раунда и быстро проигрывается до нужного момента, чтобы в киллфиде были все
 						прошлые киллы раунда.
 					</p>
+				</div>
+
+				<div class="tab-body hidden" data-tab-body="segments">
+					<div class="row">
+						<button id="segIn" title="Начало нового сегмента = текущий тик (I)">Начало [I]</button>
+						<button id="segOut" title="Конец = текущий тик и добавить сегмент (O)">Конец [O]</button>
+						<span id="segPending" class="muted small"></span>
+						<span class="spacer"></span>
+						<button id="segClear">Очистить</button>
+					</div>
+					<div class="row">
+						<span class="muted">Авто:</span>
+						<select id="segAutoPlayer"><option value="">— игрок —</option></select>
+						<label class="muted" for="segBefore">до, с</label>
+						<input id="segBefore" type="number" min="0" max="30" step="0.5" value="3" />
+						<label class="muted" for="segAfter">после, с</label>
+						<input id="segAfter" type="number" min="0" max="30" step="0.5" value="1.5" />
+						<label class="check"><input type="checkbox" id="segMerge" checked /> склеивать близкие</label>
+						<label class="check"><input type="checkbox" id="segHsOnly" /> только HS</label>
+						<button id="segAuto" title="Создать сегменты вокруг киллов выбранного игрока">Киллы → сегменты</button>
+					</div>
+					<div class="table-wrap">
+						<table id="segTable" class="skins-table">
+							<thead>
+								<tr>
+									<th>#</th>
+									<th>Название</th>
+									<th>Начало</th>
+									<th>Конец</th>
+									<th>Длит.</th>
+									<th title="Включать камеру из вкладки «Камера» на время сегмента">Камера</th>
+									<th></th>
+									<th></th>
+								</tr>
+							</thead>
+							<tbody></tbody>
+						</table>
+					</div>
+					<h4>Запись (mirv_streams)</h4>
+					<div class="row">
+						<input id="recName" type="text" placeholder="Папка записи (mirv_streams record name), например C:\renders\movie" spellcheck="false" />
+						<label class="muted" for="recFps">FPS</label>
+						<input id="recFps" type="number" min="1" max="1000" step="1" value="60" />
+						<select id="recPreset" title="Пресет кодирования HLAE">
+							<option value="afxFfmpeg">MP4 (afxFfmpeg)</option>
+							<option value="afxFfmpegYuv420p">MP4 yuv420p</option>
+							<option value="afxFfmpegLosslessFast">MP4 без потерь (быстро)</option>
+							<option value="afxFfmpegProres422">ProRes 422</option>
+							<option value="afxFfmpegProres422HQ">ProRes 422 HQ</option>
+							<option value="afxFfmpegProres4444">ProRes 4444</option>
+							<option value="afxClassic">TGA-кадры (afxClassic)</option>
+						</select>
+						<label class="check"><input type="checkbox" id="recWav" checked /> звук WAV</label>
+						<label class="check" title="Перед сегментом проиграть раунд с начала на ×8 — для полного киллфида"
+							><input type="checkbox" id="recPrime" /> догонка с начала раунда</label
+						>
+					</div>
+					<div class="row">
+						<button id="recStart" class="primary">Записать все сегменты</button>
+						<button id="recCancel">Стоп</button>
+						<span id="recStatus" class="muted"></span>
+					</div>
 				</div>
 
 				<div class="tab-body hidden" data-tab-body="camera">
@@ -270,5 +333,6 @@
 		<script src="killfeed.js"></script>
 		<script src="world.js"></script>
 		<script src="camera.js"></script>
+		<script src="segments.js"></script>
 	</body>
 </html>

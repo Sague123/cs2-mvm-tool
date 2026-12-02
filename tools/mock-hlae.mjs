@@ -112,6 +112,8 @@ function buildDemo() {
 
 const demo = buildDemo();
 const sim = { tick: 0, paused: false, timescale: 1, acc: 0, currentRound: 0 };
+// Запись (mirv_streams): что и на каких тиках «записали»
+const rec = { recording: false, take: null, startTick: null, takes: [], settings: {} };
 
 // ---------------------------------------------------------------------------
 // Поддельный mirv
@@ -321,6 +323,18 @@ function exec(cmd) {
 		case 'demo_timescale':
 			sim.timescale = Number(parts[1]) || 1;
 			break;
+		case 'mirv_streams':
+			if (parts[1] === 'record') {
+				if (parts[2] === 'start') {
+					rec.recording = true;
+					rec.startTick = sim.tick;
+				} else if (parts[2] === 'end' && rec.recording) {
+					rec.recording = false;
+					rec.takes.push({ take: rec.take, start: rec.startTick, end: sim.tick });
+				} else if (parts[2] === 'take') rec.take = parts.slice(3).join(' ').replace(/"/g, '');
+				else rec.settings[parts.slice(2, -1).join(' ')] = parts[parts.length - 1];
+			}
+			break;
 		case 'mirv_skip':
 			if (parts[1] === 'tick' && parts[2] === 'to') seekTo(Number(parts[3]));
 			else if (parts[1] === 'tick') seekTo(sim.tick + Number(parts[2]));
@@ -378,7 +392,15 @@ if (process.env.MOCK_STATE_FILE) {
 	setInterval(() => {
 		fs.writeFileSync(
 			process.env.MOCK_STATE_FILE,
-			JSON.stringify({ tick: sim.tick, paused: sim.paused, view: sim2.renderedView, overridden: sim2.overridden, campathPoints: mainCampath.points.length })
+			JSON.stringify({
+				tick: sim.tick,
+				paused: sim.paused,
+				timescale: sim.timescale,
+				view: sim2.renderedView,
+				overridden: sim2.overridden,
+				campathPoints: mainCampath.points.length,
+				rec
+			})
 		);
 	}, 200);
 }

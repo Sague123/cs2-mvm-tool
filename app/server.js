@@ -30,7 +30,8 @@ const UI_TO_HLAE = new Set([
 	'ping',
 	'hello',
 	'config',
-	'camera'
+	'camera',
+	'render'
 ]);
 
 const MIME = {
