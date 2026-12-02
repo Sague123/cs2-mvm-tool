@@ -1,0 +1,18 @@
+[package]
+name = "demo-skins"
+version = "0.1.0"
+edition = "2021"
+description = "Замена скинов оружия в демках CS2 (патч файла .dem)"
+
+[[bin]]
+name = "demo-skins"
+path = "src/main.rs"
+
+[dependencies]
+parser = { path = "../vendor/parser" }
+csgoproto = { path = "../vendor/csgoproto" }
+prost = "0.13.3"
+snap = "1.1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+ahash = "0.8.3"

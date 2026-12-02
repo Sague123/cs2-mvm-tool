@@ -1,0 +1,8 @@
+{
+	"rules": [
+		{ "player": "s1mple", "weapon": "awp", "paint_kit": "Dragon Lore", "seed": 661, "wear": 0.01 },
+		{ "weapon": "ak47", "paint_kit": 180, "wear": 0.02 },
+		{ "weapon": "knife", "paint_kit": 38, "seed": 412, "wear": 0.0 },
+		{ "player": "*", "weapon": "deagle", "stattrak": 1337 }
+	]
+}

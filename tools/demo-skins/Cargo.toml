@@ -1,0 +1,6 @@
+[workspace]
+resolver = "2"
+members = ["vendor/csgoproto", "vendor/parser", "cli"]
+
+[profile.release]
+opt-level = 3
