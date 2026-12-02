@@ -1,6 +1,6 @@
 {
 	"name": "cs2-mvm-tool",
-	"version": "0.1.0",
+	"version": "0.4.0",
 	"description": "Интерфейс для работы с демками CS2 поверх HLAE: таймлайн событий, управление демкой",
 	"type": "module",
 	"private": true,
@@ -9,7 +9,9 @@
 	},
 	"scripts": {
 		"start": "node server.js",
-		"mock": "node ../tools/mock-hlae.mjs"
+		"mock": "node ../tools/mock-hlae.mjs",
+		"test": "node ../tools/test-camera-eval.mjs && node ../tools/sync-camera-eval.mjs --check",
+		"sync": "node ../tools/sync-camera-eval.mjs"
 	},
 	"dependencies": {
 		"ws": "^8.18.0"

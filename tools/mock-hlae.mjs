@@ -6,7 +6,9 @@
 //
 // Запуск (сначала сервер: cd app && npm start):
 //   cd app && npm run mock
-// Параметры окружения: MOCK_SPEED=4 — ускорить «демку».
+// Параметры окружения: MOCK_SPEED=4 — ускорить «демку»;
+// MOCK_DEMO=путь/к/файлу.dem — сообщать этот путь как открытую демку
+// (сервер разберёт настоящий файл через demo-tool).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -110,6 +112,8 @@ function buildDemo() {
 
 const demo = buildDemo();
 const sim = { tick: 0, paused: false, timescale: 1, acc: 0, currentRound: 0 };
+// Запись (mirv_streams): что и на каких тиках «записали»
+const rec = { recording: false, take: null, startTick: null, takes: [], settings: {} };
 
 // ---------------------------------------------------------------------------
 // Поддельный mirv
@@ -202,10 +206,90 @@ function connect_async(address) {
 	});
 }
 
+// --- Консольные команды скриптов (AdvancedfxConCommand) ---------------------
+const conCommands = new Map();
+globalThis.AdvancedfxConCommand = class {
+	constructor(cb) {
+		this.cb = cb;
+		this.name = null;
+	}
+	register(name) {
+		this.name = name;
+		conCommands.set(name, this);
+	}
+	unregister() {
+		if (this.name && conCommands.get(this.name) === this) conCommands.delete(this.name);
+	}
+};
+
+// --- Математика и campath HLAE (минимально, для отрисовки пути) -------------
+globalThis.AdvancedfxMathVector3 = class {
+	constructor(x, y, z) {
+		Object.assign(this, { x, y, z });
+	}
+};
+globalThis.AdvancedfxMathQEulerAngles = class {
+	constructor(pitch, yaw, roll) {
+		Object.assign(this, { pitch, yaw, roll });
+	}
+};
+globalThis.AdvancedfxMathQREulerAngles = class {
+	static fromQEulerAngles(q) {
+		return q;
+	}
+};
+globalThis.AdvancedfxMathQuaternion = class {
+	static fromQREulerAngles(e) {
+		return { w: 1, x: 0, y: 0, z: 0, euler: e };
+	}
+};
+globalThis.AdvancedfxCampathValue = class {
+	constructor(pos, rot, fov, selected) {
+		Object.assign(this, { pos, rot, fov, selected });
+	}
+};
+const mainCampath = {
+	enabled: true,
+	points: [],
+	add(time, value) {
+		this.points.push({ time, value });
+	},
+	clear() {
+		this.points = [];
+	}
+};
+
+// --- Вид камеры: «свободная камера» пользователя медленно облетает точку -----
+const sim2 = { renderedView: null, overridden: false };
+globalThis.__mockPawnEye = (userId) => pawn(userId).getRenderEyeOrigin();
+function userView() {
+	const a = sim.tick / 640;
+	return { x: 500 * Math.cos(a), y: 500 * Math.sin(a), z: 200, rX: 10, rY: ((a * 180) / Math.PI + 180) % 360, rZ: 0, fov: 90 };
+}
+
+// Пешка игрока: ходит по кругу вокруг своей точки.
+function pawn(userId) {
+	const p = PLAYERS[userId];
+	if (!p) return null;
+	const pos = () => {
+		const a = sim.tick / 200 + userId;
+		return [300 * Math.cos(a) + userId * 50, 300 * Math.sin(a), 0];
+	};
+	return {
+		isPlayerController: () => false,
+		getOrigin: () => pos(),
+		getRenderEyeOrigin: () => {
+			const q = pos();
+			return [q[0], q[1], q[2] + 64];
+		}
+	};
+}
+
 function controller(userId) {
 	const p = PLAYERS[userId];
 	if (!p) return null;
 	return {
+		getPlayerPawnHandle: () => 5000 + userId,
 		isPlayerController: () => true,
 		getSanitizedPlayerName: () => p.name,
 		getPlayerName: () => p.name,
@@ -259,6 +343,18 @@ function exec(cmd) {
 		case 'demo_timescale':
 			sim.timescale = Number(parts[1]) || 1;
 			break;
+		case 'mirv_streams':
+			if (parts[1] === 'record') {
+				if (parts[2] === 'start') {
+					rec.recording = true;
+					rec.startTick = sim.tick;
+				} else if (parts[2] === 'end' && rec.recording) {
+					rec.recording = false;
+					rec.takes.push({ take: rec.take, start: rec.startTick, end: sim.tick });
+				} else if (parts[2] === 'take') rec.take = parts.slice(3).join(' ').replace(/"/g, '');
+				else rec.settings[parts.slice(2, -1).join(' ')] = parts[parts.length - 1];
+			}
+			break;
 		case 'mirv_skip':
 			if (parts[1] === 'tick' && parts[2] === 'to') seekTo(Number(parts[3]));
 			else if (parts[1] === 'tick') seekTo(sim.tick + Number(parts[2]));
@@ -277,11 +373,15 @@ globalThis.mirv = {
 	isPlayingDemo: () => true,
 	isDemoPaused: () => sim.paused,
 	getDemoTick: () => sim.tick,
-	getDemoTime: () => sim.tick / TICKRATE,
-	getDemoFilePath: () => 'replays/mock-match-de_mirage.dem',
-	resolveGamePath: (p) => `C:\\CS2\\game\\csgo\\${p.replace(/\//g, '\\')}`,
-	getGameDirectory: () => 'C:\\CS2\\game\\csgo',
-	getEntityFromIndex: (i) => controller(i - 1)
+	getDemoTime: () => (sim.tick + Math.min(0.999, sim.acc)) / TICKRATE,
+	getMainCampath: () => mainCampath,
+	getDemoFilePath: () => process.env.MOCK_DEMO || 'replays/mock-match-de_mirage.dem',
+	resolveGamePath: (p) => (path.isAbsolute(p) ? p : `C:\\CS2\\game\\csgo\\${p.replace(/\//g, '\\')}`),
+	getGameDirectory: () => (process.env.MOCK_DEMO ? path.dirname(process.env.MOCK_DEMO) : 'C:\\CS2\\game\\csgo'),
+	getEntityFromIndex: (i) => (i >= 101 && i <= 110 ? pawn(i - 101) : controller(i - 1)),
+	getHighestEntityIndex: () => 110,
+	isHandleValid: (h) => h >= 5000 && h < 5000 + PLAYERS.length,
+	getHandleEntryIndex: (h) => 101 + (h - 5000)
 };
 
 // ---------------------------------------------------------------------------
@@ -295,12 +395,39 @@ loadBridge();
 
 // Ввести "r" + Enter — перезагрузить bridge.js (как повторный mirv_script_load в игре).
 process.stdin.setEncoding('utf8');
-process.stdin.on('data', (line) => {
-	if (line.trim() === 'r') {
-		console.log('[mock-hlae] перезагрузка bridge.js');
-		loadBridge();
+// Также: "key" — команда mvm_cam_key, "toggle" — mvm_cam_toggle, "view" — показать текущий вид.
+process.stdin.on('data', (chunk) => {
+	for (const line of chunk.split('\n').map((l) => l.trim()).filter(Boolean)) {
+		if (line === 'r') {
+			console.log('[mock-hlae] перезагрузка bridge.js');
+			loadBridge();
+		} else if (line === 'key' || line === 'toggle') {
+			const c = conCommands.get(line === 'key' ? 'mvm_cam_key' : 'mvm_cam_toggle');
+			if (c) c.cb({ argC: () => 1, argV: () => '' });
+		} else if (line === 'view') {
+			console.log('[mock-hlae] вид:', JSON.stringify(sim2), 'campath точек:', mainCampath.points.length);
+		}
 	}
 });
+
+// Для автотестов: состояние в файл раз в 200 мс (MOCK_STATE_FILE).
+if (process.env.MOCK_STATE_FILE) {
+	setInterval(() => {
+		fs.writeFileSync(
+			process.env.MOCK_STATE_FILE,
+			JSON.stringify({
+				tick: sim.tick,
+				paused: sim.paused,
+				timescale: sim.timescale,
+				view: sim2.renderedView,
+				overridden: sim2.overridden,
+				campathPoints: mainCampath.points.length,
+				pawnEye0: pawn(0).getRenderEyeOrigin(),
+				rec
+			})
+		);
+	}, 200);
+}
 
 console.log(`[mock-hlae] демка: ${demo.events.length} событий, ${demo.lastTick} тиков, скорость ×${SPEED}`);
 
@@ -316,5 +443,14 @@ setInterval(() => {
 		}
 	}
 	events.clientFrameStageNotify.dispatch({ curStage: 0, isBefore: true });
+	// Хук вида: как в HLAE, результат последнего обработчика подменяет камеру.
+	const cv = userView();
+	let result;
+	for (const cb of [...events.cViewRenderSetupView.listeners.values()]) {
+		const r = cb({ curTime: 1000 + sim.tick / TICKRATE, absTime: Date.now() / 1000, lastAbsTime: 1 / TICKRATE, currentView: cv, gameView: cv, lastView: cv, width: 1920, height: 1080 });
+		if (r !== undefined) result = r;
+	}
+	sim2.overridden = result !== undefined;
+	sim2.renderedView = result ? { ...cv, ...result } : cv;
 	events.clientFrameStageNotify.dispatch({ curStage: 12, isBefore: true });
 }, 1000 / TICKRATE);

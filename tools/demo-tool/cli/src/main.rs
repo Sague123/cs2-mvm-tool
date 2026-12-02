@@ -1,10 +1,14 @@
-// demo-skins — замена скинов оружия в демках CS2.
+// demo-tool — инструменты для демок CS2 (cs2-mvm-tool).
 //
-//   demo-skins list  <demo.dem> [--json]
-//   demo-skins patch <demo.dem> <rules.json> [-o out.dem]
-//   demo-skins debug <demo.dem>
+//   demo-tool events  <demo.dem>                          таймлайн (JSON)
+//   demo-tool skins   <demo.dem> [--json]                 скины в демке
+//   demo-tool kits    <часть названия> [--json]           номера paint kit
+//   demo-tool patch   <demo.dem> <rules.json> [-o out.dem] [--json]
+//   demo-tool compare <a.dem> <b.dem>
+//   demo-tool debug   <demo.dem>
 
 mod compare;
+mod events;
 mod items;
 mod patch;
 mod scan;
@@ -18,13 +22,14 @@ use std::process::exit;
 
 fn usage() -> ! {
     eprintln!(
-        "demo-skins — замена скинов оружия в демках CS2\n\n\
+        "demo-tool — инструменты для демок CS2\n\n\
          Команды:\n\
-         \x20 list  <demo.dem> [--json]                 скины в демке (владелец, оружие, paint kit, seed, wear)\n\
-         \x20 patch <demo.dem> <rules.json> [-o out.dem] записать новую демку с заменёнными скинами\n\
-         \x20 kits  <часть названия>                    найти номер paint kit (например: kits fade)\n\
-         \x20 compare <a.dem> <b.dem>                    проверить, что демки отличаются только скинами\n\
-         \x20 debug <demo.dem>                          отладочный вывод полей атрибутов\n"
+         \x20 events  <demo.dem>                            таймлайн демки в JSON (раунды, киллы, бомба)\n\
+         \x20 skins   <demo.dem> [--json]                   скины в демке (владелец, оружие, paint kit, seed, wear)\n\
+         \x20 kits    <часть названия> [--json]             найти номер paint kit (например: kits fade)\n\
+         \x20 patch   <demo.dem> <rules.json> [-o out.dem]  записать демку с заменёнными скинами\n\
+         \x20 compare <a.dem> <b.dem>                       проверить, что демки отличаются только скинами\n\
+         \x20 debug   <demo.dem>                            отладочный вывод полей атрибутов\n"
     );
     exit(2)
 }
@@ -66,7 +71,7 @@ fn cmd_list(path: &str, json: bool) {
     eprintln!("\nпредметов со скинами: {}", items.len());
 }
 
-fn cmd_patch(path: &str, rules_path: &str, out: Option<String>) {
+fn cmd_patch(path: &str, rules_path: &str, out: Option<String>, json: bool) {
     let rules_text = fs::read_to_string(rules_path).unwrap_or_else(|e| fail(format!("не удалось прочитать {rules_path}: {e}")));
     let rules_file: RulesFile = serde_json::from_str(&rules_text).unwrap_or_else(|e| fail(format!("ошибка в {rules_path}: {e}")));
     let rules: Vec<_> = rules_file
@@ -109,6 +114,17 @@ fn cmd_patch(path: &str, rules_path: &str, out: Option<String>) {
         fail("нельзя перезаписывать исходную демку, укажите другой -o");
     }
     fs::write(&out_path, &bytes).unwrap_or_else(|e| fail(format!("не удалось записать {}: {e}", out_path.display())));
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "output": out_path.display().to_string(),
+                "values_changed": stats.values_changed,
+                "frames_changed": stats.frames_changed,
+                "values_skipped": stats.values_skipped,
+            })
+        );
+    }
     eprintln!(
         "готово: {}\n  изменено значений: {} (кадров: {}), пропущено: {}",
         out_path.display(),
@@ -124,13 +140,13 @@ fn main() {
         usage();
     }
     match args[1].as_str() {
-        "list" => cmd_list(&args[2], args.iter().any(|a| a == "--json")),
+        "skins" | "list" => cmd_list(&args[2], args.iter().any(|a| a == "--json")),
         "patch" => {
             if args.len() < 4 {
                 usage();
             }
             let out = args.iter().position(|a| a == "-o").and_then(|i| args.get(i + 1).cloned());
-            cmd_patch(&args[2], &args[3], out);
+            cmd_patch(&args[2], &args[3], out, args.iter().any(|a| a == "--json"));
         }
         "compare" => {
             if args.len() < 4 {
@@ -147,14 +163,25 @@ fn main() {
                 Err(e) => fail(e),
             }
         }
+        "events" => {
+            let demo = read_demo(&args[2]);
+            let t = events::timeline(&demo).unwrap_or_else(|e| fail(e));
+            println!("{}", serde_json::to_string(&t).unwrap());
+        }
         "kits" => {
-            let q = args[2..].join(" ").to_lowercase();
+            let json = args.iter().any(|a| a == "--json");
+            let q = args[2..].iter().filter(|a| *a != "--json").cloned().collect::<Vec<_>>().join(" ").to_lowercase();
             let mut found: Vec<(u32, &str)> = csgoproto::maps::PAINTKITS
                 .entries()
                 .filter(|(_, n)| n.to_lowercase().contains(&q))
                 .map(|(k, n)| (*k, *n))
                 .collect();
             found.sort();
+            if json {
+                let v: Vec<_> = found.iter().map(|(k, n)| serde_json::json!({"id": k, "name": n})).collect();
+                println!("{}", serde_json::to_string(&v).unwrap());
+                return;
+            }
             for (k, n) in &found {
                 println!("{k:>6}  {n}");
             }

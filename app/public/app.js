@@ -17,8 +17,120 @@ const app = {
 	state: null,
 	events: [],
 	view: null, // { start, end } в тиках; null = вся демка
-	hoverEvent: null
+	hoverEvent: null,
+	timeline: { source: 'live', path: null, players: [], lastTick: null, tickrate: 64 },
+	demoTool: { available: false },
+	primeEnabled: () => false
 };
+
+// Шина сообщений от сервера: панели (skins.js, killfeed.js, world.js, …) подписываются на типы.
+const bus = new EventTarget();
+
+// ---------------------------------------------------------------------------
+// Проект: <демка>.dem.mvm.json рядом с демкой (через сервер).
+// Модули регистрируют свои части: app.projectParts.camera = { get(), set(data) }.
+// ---------------------------------------------------------------------------
+app.projectParts = {};
+let projectLoadedFor = null;
+let projectSaveTimer = null;
+
+function projectDemoPath() {
+	return (app.timeline && app.timeline.path) || (app.hello && (app.hello.demoPathResolved || app.hello.demoPath)) || null;
+}
+
+// История изменений (undo / redo): снимки всех частей проекта.
+const history = { stack: [], index: -1, applying: false };
+
+function projectSnapshot() {
+	const d = {};
+	for (const [name, part] of Object.entries(app.projectParts)) d[name] = part.get();
+	return JSON.stringify(d);
+}
+
+function recordHistory() {
+	if (history.applying) return;
+	const snap = projectSnapshot();
+	if (history.stack[history.index] === snap) return;
+	history.stack = history.stack.slice(0, history.index + 1);
+	history.stack.push(snap);
+	if (history.stack.length > 200) history.stack.shift();
+	history.index = history.stack.length - 1;
+}
+
+function resetHistory() {
+	history.stack = [projectSnapshot()];
+	history.index = 0;
+}
+
+function applySnapshot(snap) {
+	history.applying = true;
+	try {
+		const d = JSON.parse(snap);
+		for (const [name, part] of Object.entries(app.projectParts)) part.set(d[name] || null);
+	} finally {
+		history.applying = false;
+	}
+	saveProjectSoon({ noHistory: true });
+}
+
+function undo() {
+	if (history.index <= 0) return log('Нечего отменять', 'out');
+	history.index--;
+	applySnapshot(history.stack[history.index]);
+	log('Отменено', 'out');
+}
+
+function redo() {
+	if (history.index >= history.stack.length - 1) return log('Нечего повторять', 'out');
+	history.index++;
+	applySnapshot(history.stack[history.index]);
+	log('Повторено', 'out');
+}
+
+window.addEventListener('keydown', (ev) => {
+	const t = ev.target;
+	if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') return;
+	if (!(ev.ctrlKey || ev.metaKey)) return;
+	if (ev.code === 'KeyZ' && !ev.shiftKey) {
+		ev.preventDefault();
+		undo();
+	} else if ((ev.code === 'KeyZ' && ev.shiftKey) || ev.code === 'KeyY') {
+		ev.preventDefault();
+		redo();
+	}
+});
+
+function saveProjectSoon(opts = {}) {
+	if (!opts.noHistory) recordHistory();
+	clearTimeout(projectSaveTimer);
+	projectSaveTimer = setTimeout(() => {
+		const p = projectDemoPath();
+		if (!p || projectLoadedFor !== p) return; // не перезаписываем проект, пока он не загружен
+		const data = { version: 1 };
+		for (const [name, part] of Object.entries(app.projectParts)) data[name] = part.get();
+		send({ type: 'projectSave', path: p, data });
+	}, 800);
+}
+app.saveProjectSoon = saveProjectSoon;
+
+function maybeLoadProject() {
+	const p = projectDemoPath();
+	if (!p || projectLoadedFor === p) return;
+	send({ type: 'projectLoad', path: p });
+}
+
+bus.addEventListener('snapshot', maybeLoadProject);
+bus.addEventListener('project', (e) => {
+	const d = e.detail;
+	if (d.path !== projectDemoPath()) return;
+	projectLoadedFor = d.path;
+	const data = d.data || {};
+	history.applying = true;
+	for (const [name, part] of Object.entries(app.projectParts)) part.set(data[name] || null);
+	history.applying = false;
+	resetHistory();
+	if (d.data) log(`Проект загружен: ${d.file}`, 'out');
+});
 
 const $ = (id) => document.getElementById(id);
 
@@ -60,13 +172,24 @@ function send(obj) {
 function handle(msg) {
 	switch (msg.type) {
 		case 'snapshot':
+			if (msg.bridgePath) {
+				app.bridgePath = msg.bridgePath;
+				$('loadCmd').textContent = loadCommand();
+			}
 			setHlae(msg.hlaeConnected);
 			app.hello = msg.hello;
 			app.state = msg.state;
 			app.events = msg.events || [];
+			if (msg.timeline) app.timeline = msg.timeline;
+			if (msg.demoTool) app.demoTool = msg.demoTool;
+			app.view = null;
 			onEventsChanged(true);
 			renderHello();
 			renderState();
+			renderTimelineStatus();
+			break;
+		case 'timelineLoading':
+			renderTimelineStatus(msg.path);
 			break;
 		case 'hlae':
 			setHlae(msg.connected);
@@ -83,6 +206,9 @@ function handle(msg) {
 			renderState();
 			drawTimeline();
 			break;
+		case 'cameraState':
+			log(msg.enabled ? 'Камера включена (из игры)' : 'Камера выключена (из игры)', 'out');
+			break;
 		case 'gameEvent':
 			app.events.push(msg);
 			onEventsChanged(false);
@@ -93,13 +219,18 @@ function handle(msg) {
 		case 'pong':
 			log(`pong (${Date.now() - msg.t} мс)`, 'out');
 			break;
+		case 'primed':
+			log(msg.ok ? `Догонка завершена на тике ${msg.tick}` : 'Догонка прервана по таймауту', msg.ok ? 'out' : 'err');
+			break;
 	}
+	bus.dispatchEvent(new CustomEvent(msg.type, { detail: msg }));
 }
 
 // ---------------------------------------------------------------------------
 // Время
 // ---------------------------------------------------------------------------
 function tickRate() {
+	if (app.timeline && app.timeline.source === 'file' && app.timeline.tickrate) return app.timeline.tickrate;
 	const s = app.state;
 	if (s && s.tick > 0 && s.time > 0) {
 		const r = s.tick / s.time;
@@ -133,13 +264,57 @@ function setPill(el, on, text) {
 function setHlae(on) {
 	app.hlaeConnected = on;
 	setPill($('hlaeStatus'), on, on ? 'HLAE: подключён' : 'HLAE: нет связи');
+	$('onboarding').classList.toggle('hidden', on || !app.bridgePath);
 }
 
+function loadCommand() {
+	return `mirv_script_load "${app.bridgePath || '<путь>\\hlae\\bridge.js'}"`;
+}
+
+$('copyLoadCmd').addEventListener('click', async () => {
+	try {
+		await navigator.clipboard.writeText(loadCommand());
+		log('Команда скопирована', 'out');
+	} catch {
+		log('Не удалось скопировать — выделите команду вручную', 'err');
+	}
+});
+
+let autoDemoPath = '';
 function renderHello() {
-	const p = app.hello && app.hello.demoPath;
-	const name = p ? p.split(/[\\/]/).pop() : 'Демка не открыта';
-	$('demoName').textContent = name;
-	$('demoName').title = (app.hello && (app.hello.demoPathResolved || p)) || '';
+	const input = $('demoPath');
+	const p = (app.timeline && app.timeline.path) || (app.hello && (app.hello.demoPathResolved || app.hello.demoPath)) || '';
+	// Подставляем путь, только если пользователь не вписал свой.
+	if (p && (input.value === '' || input.value === autoDemoPath)) {
+		input.value = p;
+		autoDemoPath = p;
+	}
+}
+
+function currentDemoPath() {
+	return $('demoPath').value.trim();
+}
+
+function renderTimelineStatus(loadingPath) {
+	const el = $('timelineStatus');
+	el.classList.remove('file', 'on', 'off');
+	if (loadingPath) {
+		el.textContent = 'Таймлайн: разбор демки…';
+		return;
+	}
+	if (app.timeline.source === 'file') {
+		el.classList.add('file');
+		el.textContent = `Таймлайн: весь файл${app.timeline.map ? ' · ' + app.timeline.map : ''}`;
+		el.title = app.timeline.path || '';
+		$('timelineHint').textContent = 'Клик — перейти к моменту · колесо — масштаб · перетаскивание — сдвиг.';
+	} else {
+		$('timelineHint').textContent =
+			'Клик — перейти к моменту · колесо — масштаб · перетаскивание — сдвиг. События собираются по ходу проигрывания — «Открыть» разберёт файл целиком.';
+		el.textContent = 'Таймлайн: по ходу';
+		el.title = app.demoTool.available
+			? 'События собираются по мере проигрывания. Нажмите «Открыть», чтобы разобрать файл целиком.'
+			: 'demo-tool не собран — доступен только сбор событий по ходу проигрывания.';
+	}
 }
 
 function renderState() {
@@ -164,14 +339,53 @@ function sortedEvents() {
 }
 
 // Номер раунда для каждого события: считаем round_start после последнего begin_new_match.
+// Раунды до begin_new_match — разминка (метка W).
 function annotateRounds(list) {
 	let round = 0;
+	let matchStarted = !list.some((e) => e.name === 'begin_new_match');
 	for (const e of list) {
-		if (e.name === 'begin_new_match') round = 0;
-		if (e.name === 'round_start') round++;
-		e._round = round;
+		if (e.name === 'begin_new_match') {
+			round = 0;
+			matchStarted = true;
+		}
+		if (e.name === 'round_start' && matchStarted) round++;
+		e._round = matchStarted ? round : 'W';
 	}
 	return list;
+}
+
+// Мультикиллы: киллы одного игрока за раунд (без тимкиллов и самоубийств).
+// Возвращает Map: событие -> { n, total, first, last } и список серий.
+function computeMultikills(list) {
+	const byKey = new Map();
+	for (const e of list) {
+		if (e.name !== 'player_death' || !e.data || e._round === 'W' || !e._round) continue;
+		const a = e.data.attacker_info;
+		const v = e.data.victim_info;
+		if (!a || !a.name || (v && v.name === a.name)) continue;
+		if (a.team != null && v && v.team != null && a.team === v.team) continue; // тимкилл
+		const key = `${e._round}|${a.steamId || a.name}`;
+		if (!byKey.has(key)) byKey.set(key, { player: a.name, steamId: a.steamId, round: e._round, kills: [] });
+		byKey.get(key).kills.push(e);
+	}
+	const marks = new Map();
+	const series = [];
+	for (const s of byKey.values()) {
+		if (s.kills.length < 2) continue;
+		series.push(s);
+		s.kills.forEach((e, i) => marks.set(e, { n: i + 1, total: s.kills.length }));
+	}
+	series.sort((x, y) => x.kills[0].tick - y.kills[0].tick);
+	return { marks, series };
+}
+
+function multikillLabel(n) {
+	return n >= 5 ? 'ACE' : `${n}K`;
+}
+
+function roundLabel(r) {
+	if (r === 'W') return 'W';
+	return r ? `R${r}` : '';
 }
 
 function filters() {
@@ -203,7 +417,7 @@ function passes(e, f) {
 }
 
 function playerNames() {
-	const names = new Set();
+	const names = new Set((app.timeline.players || []).map((p) => p.name).filter(Boolean));
 	for (const e of app.events) {
 		if (e.name !== 'player_death' || !e.data) continue;
 		for (const k of ['attacker_info', 'victim_info']) {
@@ -249,7 +463,7 @@ function describe(e) {
 	const d = e.data || {};
 	switch (e.name) {
 		case 'round_start':
-			return `Начало раунда ${e._round}`;
+			return e._round === 'W' ? 'Разминка' : `Начало раунда ${e._round}`;
 		case 'round_end': {
 			const w = d.winner === TEAM_T ? 'T' : d.winner === TEAM_CT ? 'CT' : '?';
 			return `Конец раунда — победа ${w}`;
@@ -280,7 +494,9 @@ function killTags(d) {
 
 function renderEventList() {
 	const f = filters();
-	const list = annotateRounds(sortedEvents()).filter((e) => passes(e, f));
+	const all = annotateRounds(sortedEvents());
+	const mk = computeMultikills(all).marks;
+	const list = all.filter((e) => passes(e, f));
 	const box = $('eventList');
 	const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
 	box.textContent = '';
@@ -288,7 +504,7 @@ function renderEventList() {
 	for (const e of list) {
 		const row = el('div', 'ev');
 		row.dataset.tick = e.tick;
-		row.append(el('span', 'r', e._round ? `R${e._round}` : ''));
+		row.append(el('span', 'r', roundLabel(e._round)));
 		row.append(el('span', 'tm', fmtTime(tickToTime(e.tick))));
 		row.append(el('span', 'tk', String(e.tick)));
 		const main = el('span', 'main');
@@ -300,6 +516,8 @@ function renderEventList() {
 			main.append(document.createTextNode(` [${d.weapon || '?'}] → `));
 			main.append(el('span', teamClass(v.team), v.name || '?'));
 			for (const [t, c] of killTags(d)) main.append(el('span', `tag ${c}`, t));
+			const m = mk.get(e);
+			if (m) main.append(el('span', 'tag mk', `${multikillLabel(m.total)} · ${m.n}/${m.total}`));
 		} else {
 			row.classList.add('round');
 			main.textContent = describe(e);
@@ -322,12 +540,13 @@ $('eventList').addEventListener('click', (ev) => {
 // ---------------------------------------------------------------------------
 const canvas = $('timeline');
 const ctx = canvas.getContext('2d');
-const LANES = { rounds: 22, kills: 70, bomb: 120 };
+const LANES = { rounds: 22, kills: 64, bomb: 104, camera: 146 };
 const PAD_L = 56; // место под подписи дорожек
 const PAD_R = 12;
 
 function fullRange() {
 	let max = 64 * 60;
+	if (app.timeline.source === 'file' && app.timeline.lastTick) max = Math.max(max, app.timeline.lastTick);
 	if (app.state && app.state.tick) max = Math.max(max, app.state.tick);
 	for (const e of app.events) if (e.tick > max) max = e.tick;
 	return { start: 0, end: Math.ceil(max * 1.03) };
@@ -378,6 +597,7 @@ function draw() {
 	ctx.fillText('раунды', 6, LANES.rounds);
 	ctx.fillText('киллы', 6, LANES.kills);
 	ctx.fillText('бомба', 6, LANES.bomb);
+	ctx.fillText('камера', 6, LANES.camera);
 
 	// Всё, что левее PAD_L, обрезаем — там подписи дорожек
 	ctx.save();
@@ -404,6 +624,36 @@ function draw() {
 	}
 
 	ctx.textBaseline = 'middle';
+
+	// Сегменты: фон, полоска снизу и название
+	app.segHits = [];
+	if (app.segments) {
+		for (const sg of app.segments.items) {
+			const x1 = xOf(sg.in, r, w);
+			const x2 = xOf(sg.out, r, w);
+			if (x2 < 0 || x1 > w) continue;
+			app.segHits.push({ x: x1, seg: sg, edge: 'in' }, { x: x2, seg: sg, edge: 'out' });
+			const active = app.segments.rendering && app.segments.items[app.segments.renderIndex] === sg;
+			ctx.fillStyle = active ? '#ff5a3622' : '#3fb95012';
+			ctx.fillRect(x1, 0, Math.max(1, x2 - x1), h - 20);
+			ctx.fillStyle = active ? '#ff5a36' : '#3fb950aa';
+			ctx.fillRect(x1, h - 22, Math.max(2, x2 - x1), 3);
+			if (x2 - x1 > 46) {
+				ctx.fillStyle = '#3fb950';
+				ctx.fillText(sg.name, x1 + 3, 40);
+			}
+		}
+		if (app.segments.pendingIn != null) {
+			const x = xOf(app.segments.pendingIn, r, w);
+			ctx.strokeStyle = '#3fb950';
+			ctx.setLineDash([4, 3]);
+			ctx.beginPath();
+			ctx.moveTo(x, 0);
+			ctx.lineTo(x, h - 20);
+			ctx.stroke();
+			ctx.setLineDash([]);
+		}
+	}
 
 	// Раунды: заливка от round_start до round_end цветом победителя
 	if (f.rounds) {
@@ -432,12 +682,26 @@ function draw() {
 			// подписи раундов не должны налезать друг на друга
 			if (x - lastLabelX >= 26) {
 				ctx.fillStyle = '#9aa3b5';
-				ctx.fillText(`R${e._round}`, x + 3, LANES.rounds);
+				ctx.fillText(roundLabel(e._round), x + 3, LANES.rounds);
 				lastLabelX = x;
 			}
 			app.drawn.push({ x, y: LANES.rounds, e });
 		}
 	}
+
+	// Мультикиллы: подпись над последним киллом серии
+	const mkInfo = computeMultikills(list);
+	ctx.font = 'bold 10px system-ui, sans-serif';
+	for (const sr of mkInfo.series) {
+		const last = sr.kills[sr.kills.length - 1];
+		if (!passes(last, f)) continue;
+		const x = xOf(last.tick, r, w);
+		if (x < 0 || x > w) continue;
+		const n = sr.kills.length;
+		ctx.fillStyle = n >= 5 ? '#ff5a36' : n >= 4 ? '#f0883e' : n >= 3 ? '#e3b341' : '#8b949e';
+		ctx.fillText(multikillLabel(n), x - 8, LANES.kills - 16);
+	}
+	ctx.font = '11px system-ui, sans-serif';
 
 	// Киллы
 	for (const e of list) {
@@ -472,6 +736,30 @@ function draw() {
 				e.name === 'bomb_planted' ? '#f85149' : e.name === 'bomb_defused' ? '#5aa0e0' : '#e0a040';
 			ctx.fillRect(x - 4, LANES.bomb - 4, 8, 8);
 			app.drawn.push({ x, y: LANES.bomb, e });
+		}
+	}
+
+	// Камера: отрезок и ключи
+	app.camHits = [];
+	if (app.camera && app.camera.keys.length) {
+		const ks = app.camera.keys;
+		const x1 = xOf(ks[0].t, r, w);
+		const x2 = xOf(ks[ks.length - 1].t, r, w);
+		ctx.fillStyle = app.camera.enabled ? '#ff5a3640' : '#ffffff18';
+		ctx.fillRect(x1, LANES.camera - 3, Math.max(1, x2 - x1), 6);
+		for (const k of ks) {
+			const x = xOf(k.t, r, w);
+			if (x < -8 || x > w + 8) continue;
+			const sel = app.camera.selected.has(k.id);
+			ctx.fillStyle = sel ? '#fff' : app.camera.enabled ? '#ff5a36' : '#9aa3b5';
+			ctx.beginPath();
+			ctx.moveTo(x, LANES.camera - 7);
+			ctx.lineTo(x + 6, LANES.camera);
+			ctx.lineTo(x, LANES.camera + 7);
+			ctx.lineTo(x - 6, LANES.camera);
+			ctx.closePath();
+			ctx.fill();
+			app.camHits.push({ x, y: LANES.camera, key: k });
 		}
 	}
 
@@ -516,14 +804,123 @@ function tooltipText(e) {
 		const tags = killTags(d)
 			.map((t) => t[0])
 			.join(', ');
-		return `R${e._round} ${fmtTime(tickToTime(e.tick))} · ${(d.attacker_info && d.attacker_info.name) || 'мир'} [${d.weapon}] → ${(d.victim_info && d.victim_info.name) || '?'}${tags ? ' · ' + tags : ''}`;
+		return `${roundLabel(e._round)} ${fmtTime(tickToTime(e.tick))} · ${(d.attacker_info && d.attacker_info.name) || 'мир'} [${d.weapon}] → ${(d.victim_info && d.victim_info.name) || '?'}${tags ? ' · ' + tags : ''}`;
 	}
 	return `${fmtTime(tickToTime(e.tick))} · ${describe(e)}`;
 }
 
+function camKeyAt(x, y) {
+	let best = null;
+	let bestD = 81;
+	for (const h of app.camHits || []) {
+		const d = (h.x - x) ** 2 + (h.y - y) ** 2;
+		if (d < bestD) {
+			bestD = d;
+			best = h.key;
+		}
+	}
+	return best;
+}
+
+// Края сегментов: хватать за полоску внизу таймлайна.
+function segEdgeAt(x, y) {
+	const h = canvas.clientHeight;
+	if (y < h - 30 || y > h - 12) return null;
+	let best = null;
+	let bestD = 7;
+	for (const it of app.segHits || []) {
+		const d = Math.abs(it.x - x);
+		if (d < bestD) {
+			bestD = d;
+			best = it;
+		}
+	}
+	return best;
+}
+
+function snapTick(tick, r, w, shift) {
+	if (shift) return tick;
+	const tx = xOf(tick, r, w);
+	let snap = null;
+	let bestD = 7;
+	for (const it of app.drawn || []) {
+		const d = Math.abs(it.x - tx);
+		if (d < bestD) {
+			bestD = d;
+			snap = it.e.tick;
+		}
+	}
+	return snap !== null ? snap : tick;
+}
+
 let drag = null;
+let keyDrag = null;
+let segDrag = null;
 canvas.addEventListener('mousedown', (ev) => {
+	const se = app.segments && segEdgeAt(ev.offsetX, ev.offsetY);
+	if (se) {
+		segDrag = { ...se, moved: false };
+		return;
+	}
+	const ck = app.camera && camKeyAt(ev.offsetX, ev.offsetY);
+	if (ck) {
+		if (!app.camera.selected.has(ck.id) || ev.ctrlKey || ev.metaKey) app.camera.select(ck.id, ev.ctrlKey || ev.metaKey);
+		const origTimes = new Map(app.camera.keys.filter((k) => app.camera.selected.has(k.id)).map((k) => [k.id, k.t]));
+		keyDrag = { x0: ev.offsetX, origTimes, key: ck, orig: ck.t, moved: false };
+		return;
+	}
 	drag = { x0: ev.offsetX, view0: { ...range() }, moved: false };
+});
+window.addEventListener('mousemove', (ev) => {
+	if (!segDrag) return;
+	const rect = canvas.getBoundingClientRect();
+	const w = canvas.clientWidth;
+	const r = range();
+	const t = snapTick(tickOf(ev.clientX - rect.left, r, w), r, w, ev.shiftKey);
+	segDrag.moved = true;
+	app.segments.setEdge(segDrag.seg, segDrag.edge, t);
+	app.segments.changed(false);
+});
+window.addEventListener('mouseup', () => {
+	if (!segDrag) return;
+	const moved = segDrag.moved;
+	segDrag = null;
+	if (moved) app.segments.changed(true);
+});
+
+// Перетаскивание ключей камеры по времени; одиночный ключ липнет к событиям (Shift — без привязки).
+window.addEventListener('mousemove', (ev) => {
+	if (!keyDrag) return;
+	const rect = canvas.getBoundingClientRect();
+	const mx = ev.clientX - rect.left;
+	const w = canvas.clientWidth;
+	const r = range();
+	const dx = mx - keyDrag.x0;
+	if (Math.abs(dx) > 2) keyDrag.moved = true;
+	if (!keyDrag.moved) return;
+	let dt = (dx / (w - PAD_L - PAD_R)) * (r.end - r.start);
+	if (keyDrag.origTimes.size === 1 && !ev.shiftKey) {
+		const target = keyDrag.orig + dt;
+		const tx = xOf(target, r, w);
+		let snap = null;
+		let bestD = 7;
+		for (const it of app.drawn || []) {
+			const d = Math.abs(it.x - tx);
+			if (d < bestD) {
+				bestD = d;
+				snap = it.e.tick;
+			}
+		}
+		if (snap !== null) dt = snap - keyDrag.orig;
+	}
+	app.camera.moveKeysTo(keyDrag.origTimes, Math.round(dt * 4) / 4);
+	app.camera.changed({ noSave: true });
+});
+window.addEventListener('mouseup', () => {
+	if (!keyDrag) return;
+	const moved = keyDrag.moved;
+	keyDrag = null;
+	if (moved) app.camera.changed();
 });
 window.addEventListener('mouseup', (ev) => {
 	if (!drag) return;
@@ -547,10 +944,31 @@ canvas.addEventListener('mousemove', (ev) => {
 		}
 		return;
 	}
-	const hit = nearestDrawn(ev.offsetX, ev.offsetY);
+	if (keyDrag || segDrag) return;
+	const se = app.segments && segEdgeAt(ev.offsetX, ev.offsetY);
+	if (se) {
+		canvas.style.cursor = 'col-resize';
+		const tip = $('tooltip');
+		tip.textContent = `${se.seg.name}: ${se.edge === 'in' ? 'начало' : 'конец'} — тянуть (Shift — без привязки)`;
+		tip.classList.remove('hidden');
+		const half = tip.offsetWidth / 2;
+		tip.style.left = `${Math.min(Math.max(se.x, half + 2), w - half - 2)}px`;
+		tip.style.top = `${canvas.clientHeight - 24}px`;
+		return;
+	}
+	const ck = app.camera && camKeyAt(ev.offsetX, ev.offsetY);
+	const hit = ck ? null : nearestDrawn(ev.offsetX, ev.offsetY);
 	app.hoverEvent = hit;
 	const tip = $('tooltip');
-	if (hit) {
+	canvas.style.cursor = ck ? 'ew-resize' : 'crosshair';
+	if (ck) {
+		const idx = app.camera.keys.indexOf(ck) + 1;
+		tip.textContent = `Ключ камеры ${idx} · тик ${ck.t.toFixed(1)} · ${fmtTime(tickToTime(ck.t))} — тянуть по времени`;
+		tip.classList.remove('hidden');
+		const half = tip.offsetWidth / 2;
+		tip.style.left = `${Math.min(Math.max(xOf(ck.t, range(), w), half + 2), w - half - 2)}px`;
+		tip.style.top = `${LANES.camera}px`;
+	} else if (hit) {
 		tip.textContent = tooltipText(hit.e);
 		tip.classList.remove('hidden');
 		const half = tip.offsetWidth / 2;
@@ -597,9 +1015,29 @@ function seek(tick) {
 	if (send({ type: 'seek', tick })) log(`→ тик ${tick}`, 'out');
 }
 
+function roundStartBefore(tick) {
+	let best = null;
+	for (const e of app.events) {
+		if (e.name === 'round_start' && e.tick <= tick && (best === null || e.tick > best)) best = e.tick;
+	}
+	return best;
+}
+
 function seekWithPreroll(tick) {
 	const pre = Math.max(0, Number($('preroll').value) || 0);
-	seek(tick - pre * tickRate());
+	const target = Math.max(0, Math.round(tick - pre * tickRate()));
+	// «Догонка» для киллфида: от начала раунда быстро до нужного момента.
+	if (app.primeEnabled()) {
+		const rs = roundStartBefore(target);
+		if (rs !== null && rs < target) {
+			const speed = Number($('speed').value) || 1;
+			if (send({ type: 'seekPrimed', fromTick: rs, toTick: target, speed, pause: true })) {
+				log(`→ тик ${target} (догонка с начала раунда, тик ${rs})`, 'out');
+			}
+			return;
+		}
+	}
+	seek(target);
 }
 
 for (const b of document.querySelectorAll('[data-skip]')) {
@@ -617,6 +1055,22 @@ $('btnFit').addEventListener('click', () => {
 	drawTimeline();
 });
 $('btnClear').addEventListener('click', () => send({ type: 'clearEvents' }));
+$('demoForm').addEventListener('submit', (ev) => {
+	ev.preventDefault();
+	const p = currentDemoPath();
+	if (!p) return;
+	autoDemoPath = '';
+	if (send({ type: 'loadDemo', path: p })) log(`Разбор демки: ${p}`, 'out');
+});
+
+// Вкладки
+for (const t of document.querySelectorAll('.tab')) {
+	t.addEventListener('click', () => {
+		for (const x of document.querySelectorAll('.tab')) x.classList.toggle('active', x === t);
+		for (const b of document.querySelectorAll('.tab-body')) b.classList.toggle('hidden', b.dataset.tabBody !== t.dataset.tab);
+		bus.dispatchEvent(new CustomEvent('tabShown', { detail: t.dataset.tab }));
+	});
+}
 for (const id of ['playerFilter', 'fDeaths', 'fKills', 'fRounds', 'fBomb', 'fHs']) {
 	$(id).addEventListener('change', () => onEventsChanged(true));
 }
@@ -656,3 +1110,5 @@ $('consoleForm').addEventListener('submit', (ev) => {
 
 connect();
 drawTimeline();
+// Начальная точка истории — после загрузки всех панелей.
+setTimeout(resetHistory, 0);

@@ -19,6 +19,11 @@
 | `state` | `playing`, `paused`, `tick`, `time` | при изменении тика (не чаще ~30/с), паузы, и раз в секунду |
 | `gameEvent` | `name`, `tick`, `data` | игровые события из списка ниже |
 | `pong` | `t` | ответ на `ping` |
+| `primed` | `ok`, `tick` | «догонка» (`seekPrimed`) завершена |
+| `cameraKey` | `tick` (дробный), `view: {x, y, z, pitch, yaw, roll, fov}` | ключ камеры (кнопка в UI или `mvm_cam_key`) |
+| `cameraState` | `enabled` | камеру переключили командой `mvm_cam_toggle` |
+| `renderProgress` | `index`, `total`, `name`, `phase` (`seek`/`seeking`/`approach`/`recording`), `tick` | ход очереди рендера |
+| `renderDone` | `ok`, `recorded`, `error` | очередь рендера завершена / остановлена |
 | `error` | `message` | ошибка разбора команды |
 
 Пересылаемые события: `player_death`, `round_start`, `round_freeze_end`, `round_end`,
@@ -31,11 +36,20 @@
 
 | type | Поля | Когда |
 |---|---|---|
-| `snapshot` | `hlaeConnected`, `hello`, `state`, `events` | при подключении UI и после `clearEvents` |
+| `snapshot` | `hlaeConnected`, `hello`, `state`, `events`, `timeline`, `demoTool` | при подключении UI, загрузке таймлайна, `clearEvents` |
+| `timelineLoading` | `path` (null — закончено с ошибкой) | идёт разбор файла демки |
+| `skins` | `path`, `items` | ответ на `skinsList` |
+| `kits` | `kits: [{id, name}]` | ответ на `kits` |
+| `skinsPatched` | `output`, `values_changed`, `frames_changed`, `values_skipped` | ответ на `skinsPatch` |
+| `error` | `message`, `context` | ошибка команды сервера |
 | `hlae` | `connected` | игра подключилась / отключилась |
 | `hello` | `hello`, `events` | новое `hello` от игры (при смене демки события сбрасываются) |
 
 Сервер убирает дубли событий (ключ: `name + tick + data`) — при перемотке назад игра присылает их повторно.
+
+`timeline.source`: `live` — события собираются из игры; `file` — разобраны из файла демки
+(`demo-tool events`). В режиме `file` живые события из игры не сохраняются — в файле уже всё есть.
+Таймлайн из файла строится автоматически по `hello.demoPathResolved`, если файл доступен серверу.
 
 ## UI → сервер → игра
 
@@ -48,5 +62,29 @@
 | `exec` | `cmd` | любая консольная команда |
 | `ping` | `t` | ответ `pong` |
 | `hello` | — | повторно прислать `hello` |
+| `config` | `clearDeathmsgOnRoundStart` | настройки моста (очищать киллфид на `round_start`) |
+| `camera` | `cmd: 'set'`, `keys`, `enabled`, `holdEnds`, `lookAt?` | ключи камеры; мост считает вид каждый кадр (`camera-eval.js`); `lookAt: {steamId, part: 'eyes'\|'body', offsetZ, smooth}` — наводить pitch/yaw на игрока |
+| `camera` | `cmd: 'captureKey'` | прислать `cameraKey` для текущего вида |
+| `camera` | `cmd: 'drawPath'`, `enabled`, `step` | нарисовать путь через основной `mirv_campath` (заменяет его ключи) |
+| `render` | `cmd: 'start'`, `items: [{name, from, in, out, camera, fast, pov}]`, `settings: {recordName, fps, preset, wav}` | очередь рендера: для каждого — перемотка на `from` (×8, если `fast`), `spec_player "<pov>"` (если задан), `record take <name>` + `record start` на `in`, `record end` на `out` |
+| `render` | `cmd: 'cancel'` | остановить очередь (`record end`, если идёт запись) |
+| `seekPrimed` | `fromTick`, `toTick`, `speed`, `pause` | «догонка»: `mirv_deathmsg clear`, перемотка на `fromTick`, проигрывание ×8 до `toTick`, затем скорость `speed` и пауза |
 
-Только для сервера: `clearEvents` — очистить собранные события.
+Выполняет сам сервер:
+
+| type | Поля | Действие |
+|---|---|---|
+| `clearEvents` | — | очистить собранные события |
+| `loadDemo` | `path` | разобрать файл демки (`demo-tool events`) |
+| `skinsList` | `path` | скины демки (`demo-tool skins --json`) |
+| `kits` | — | все paint kit (`demo-tool kits --json`) |
+| `skinsPatch` | `path`, `rules`, `output?` | записать демку с новыми скинами (`demo-tool patch`) |
+| `projectLoad` | `path` (демка) | ответ `project` {`path`, `file`, `data`} — проект `<демка>.mvm.json` |
+| `projectSave` | `path`, `data` | сохранить проект рядом с демкой |
+
+## Ключ камеры
+
+`{ id, t, x, y, z, pitch, yaw, roll, fov, interp, tan }` — `t` в тиках (дробный), углы в градусах
+(pitch = rX, yaw = rY, roll = rZ в HLAE), `interp` — как идти к следующему ключу (`bezier` | `linear` | `hold`),
+`tan[канал] = { mode: 'auto' | 'flat' | 'linear' | 'user', in, out }` — наклоны в единицах за тик.
+Время камеры — `mirv.getDemoTime() × 64` (плавное, с интерполяцией между тиками).

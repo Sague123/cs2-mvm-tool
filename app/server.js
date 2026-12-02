@@ -3,20 +3,38 @@
 // - принимает WebSocket от HLAE (/mirv?hlae=1) и от интерфейса (/ui)
 // - пересылает команды UI -> HLAE и данные HLAE -> UI
 // - хранит текущее состояние и собранные события, чтобы новый UI сразу их получил
+// - запускает tools/demo-tool: полный таймлайн из файла демки, скины
 
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
+import { allKits, demoToolAvailable, demoToolPath, listSkins, loadTimeline, patchSkins } from './demo-tool.js';
 
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT) || 31337;
-const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
+const APP_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.join(APP_DIR, 'public');
+const BRIDGE_PATH = path.resolve(APP_DIR, '..', 'hlae', 'bridge.js');
 const MAX_EVENTS = 20000;
 
 // Команды, которые UI может отправить в игру.
-const UI_TO_HLAE = new Set(['exec', 'seek', 'skip', 'pause', 'resume', 'togglePause', 'timescale', 'ping', 'hello']);
+const UI_TO_HLAE = new Set([
+	'exec',
+	'seek',
+	'seekPrimed',
+	'skip',
+	'pause',
+	'resume',
+	'togglePause',
+	'timescale',
+	'ping',
+	'hello',
+	'config',
+	'camera',
+	'render'
+]);
 
 const MIME = {
 	'.html': 'text/html; charset=utf-8',
@@ -35,10 +53,50 @@ let hello = null;
 let state = null;
 let events = [];
 let eventKeys = new Set();
+// Откуда таймлайн: 'live' — собирается из игры, 'file' — разобран из файла демки.
+let timeline = { source: 'live', path: null, map: null, players: [], lastTick: null, tickrate: 64 };
+let loadingPath = null;
 
 function resetEvents() {
 	events = [];
 	eventKeys = new Set();
+	timeline = { source: 'live', path: null, map: null, players: [], lastTick: null, tickrate: 64 };
+}
+
+function snapshot() {
+	return {
+		type: 'snapshot',
+		hlaeConnected: !!hlae,
+		hello,
+		state,
+		events,
+		timeline,
+		demoTool: { available: demoToolAvailable(), path: demoToolPath() },
+		bridgePath: BRIDGE_PATH
+	};
+}
+
+async function loadTimelineFromFile(demoPath, requester) {
+	if (loadingPath === demoPath) return;
+	loadingPath = demoPath;
+	broadcastUi({ type: 'timelineLoading', path: demoPath });
+	try {
+		const t = await loadTimeline(demoPath);
+		events = [];
+		eventKeys = new Set();
+		for (const ev of t.events) addEvent({ type: 'gameEvent', ...ev });
+		timeline = { source: 'file', path: t.path, map: t.map, players: t.players, lastTick: t.last_tick, tickrate: t.tickrate };
+		console.log(`[demo-tool] таймлайн: ${t.path} (${events.length} событий)`);
+		broadcastUi(snapshot());
+	} catch (e) {
+		const msg = `Таймлайн из файла: ${e.message}`;
+		console.warn('[demo-tool]', msg);
+		if (requester) sendTo(requester, { type: 'error', message: msg });
+		else broadcastUi({ type: 'error', message: msg });
+		broadcastUi({ type: 'timelineLoading', path: null });
+	} finally {
+		loadingPath = null;
+	}
 }
 
 // При перемотке назад игра присылает те же события ещё раз — убираем дубли.
@@ -114,6 +172,32 @@ function broadcastUi(obj) {
 	}
 }
 
+// Проект (камера и т.п.) хранится рядом с демкой: <демка>.mvm.json
+function projectFile(demoPath) {
+	if (typeof demoPath !== 'string' || !demoPath.toLowerCase().endsWith('.dem')) throw new Error('нужен путь к .dem');
+	const full = path.resolve(demoPath);
+	if (!fs.existsSync(full)) throw new Error('демка не найдена — проект сохраняется рядом с файлом демки');
+	return full + '.mvm.json';
+}
+
+function loadProject(demoPath) {
+	const file = projectFile(demoPath);
+	if (!fs.existsSync(file)) return { file, data: null };
+	return { file, data: JSON.parse(fs.readFileSync(file, 'utf8')) };
+}
+
+function saveProject(demoPath, data) {
+	const file = projectFile(demoPath);
+	const tmp = file + '.tmp';
+	fs.writeFileSync(tmp, JSON.stringify(data, null, '\t'));
+	fs.renameSync(tmp, file);
+	return file;
+}
+
+function sendTo(ws, obj) {
+	if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+}
+
 function sendHlae(obj) {
 	if (hlae && hlae.readyState === WebSocket.OPEN) {
 		hlae.send(JSON.stringify(obj));
@@ -137,17 +221,26 @@ wssHlae.on('connection', (ws) => {
 			return;
 		}
 		switch (msg.type) {
-			case 'hello':
-				if (!hello || hello.demoPath !== msg.demoPath) resetEvents();
+			case 'hello': {
+				const changed = !hello || hello.demoPath !== msg.demoPath;
 				hello = msg;
 				console.log(`[hlae] bridge ${msg.bridge}, демка: ${msg.demoPath || '—'}`);
-				broadcastUi({ type: 'hello', hello, events });
+				const filePath = msg.demoPathResolved || msg.demoPath;
+				if (changed && timeline.path !== filePath) resetEvents();
+				broadcastUi(snapshot());
+				// Если файл демки доступен этому компьютеру — сразу строим полный таймлайн.
+				if (filePath && timeline.path !== filePath && demoToolAvailable() && fs.existsSync(filePath)) {
+					loadTimelineFromFile(filePath, null);
+				}
 				break;
+			}
 			case 'state':
 				state = msg;
 				broadcastUi(msg);
 				break;
 			case 'gameEvent':
+				// Если таймлайн разобран из файла, живые события из игры не нужны (там уже всё есть).
+				if (timeline.source === 'file') break;
 				if (addEvent(msg)) broadcastUi(msg);
 				break;
 			default:
@@ -166,18 +259,54 @@ wssHlae.on('connection', (ws) => {
 });
 
 wssUi.on('connection', (ws) => {
-	ws.send(JSON.stringify({ type: 'snapshot', hlaeConnected: !!hlae, hello, state, events }));
+	ws.send(JSON.stringify(snapshot()));
 
-	ws.on('message', (raw) => {
+	ws.on('message', async (raw) => {
 		let msg;
 		try {
 			msg = JSON.parse(raw.toString());
 		} catch {
 			return;
 		}
-		if (msg.type === 'clearEvents') {
-			resetEvents();
-			broadcastUi({ type: 'snapshot', hlaeConnected: !!hlae, hello, state, events });
+		// Команды, которые выполняет сам сервер
+		try {
+			switch (msg.type) {
+				case 'clearEvents':
+					resetEvents();
+					broadcastUi(snapshot());
+					return;
+				case 'loadDemo':
+					await loadTimelineFromFile(msg.path, ws);
+					return;
+				case 'skinsList':
+					sendTo(ws, { type: 'skins', ...(await listSkins(msg.path)) });
+					return;
+				case 'kits':
+					sendTo(ws, { type: 'kits', kits: await allKits() });
+					return;
+				case 'skinsPatch':
+					sendTo(ws, { type: 'skinsPatched', ...(await patchSkins(msg.path, msg.rules, msg.output)) });
+					return;
+				case 'projectLoad': {
+					let res;
+					try {
+						res = loadProject(msg.path);
+					} catch {
+						res = { file: null, data: null }; // демка недоступна серверу — проекта нет
+					}
+					sendTo(ws, { type: 'project', path: msg.path, ...res });
+					return;
+				}
+				case 'projectSave':
+					try {
+						saveProject(msg.path, msg.data);
+					} catch {
+						// демка недоступна серверу — молча пропускаем (ключи остаются в интерфейсе)
+					}
+					return;
+			}
+		} catch (e) {
+			sendTo(ws, { type: 'error', message: e.message, context: msg.type });
 			return;
 		}
 		if (!UI_TO_HLAE.has(msg.type)) {
@@ -192,5 +321,10 @@ wssUi.on('connection', (ws) => {
 
 server.listen(PORT, HOST, () => {
 	console.log(`cs2-mvm-tool: интерфейс на http://${HOST}:${PORT}`);
-	console.log(`В игре: mirv_script_load "<путь к репозиторию>\\hlae\\bridge.js"`);
+	console.log(`В игре: mirv_script_load "${BRIDGE_PATH}"`);
+	console.log(
+		demoToolAvailable()
+			? `demo-tool: ${demoToolPath()}`
+			: `demo-tool не собран (${demoToolPath()}) — таймлайн из файла и скины недоступны`
+	);
 });
