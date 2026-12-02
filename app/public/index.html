@@ -483,6 +483,30 @@
 						<span id="noflashValue" class="muted">0%</span>
 					</div>
 					</div>
+			<div data-panel="engine" data-title="Движок" class="pbody engine-body">
+				<div id="engStatus" class="engine-status muted">Игра не подключена</div>
+				<p id="engHint" class="muted small">
+					Нативные функции (свет, линза, follow-камера, пассы рендера, анимации и т. д.) работают со сборкой
+					<b>SourceMVM_adv</b> — нашим форком SourceMVM. В обычном HLAE эта панель только показывает статус.
+				</p>
+				<h4>Команда <code>mirv_filmmaker</code></h4>
+				<form id="engCmdForm" class="console-input">
+					<input id="engCmd" type="text" placeholder="например: health, lens state, lens dof on" autocomplete="off" spellcheck="false" />
+					<button type="submit">Выполнить</button>
+				</form>
+				<div class="row" id="engQuick">
+					<button data-line="health" title="Проверка: все ли части движка нашлись после обновления CS2">health</button>
+					<button data-line="lens state" title="Все значения линзы (DOF, блик, дождь)">lens state</button>
+					<button data-line="help" title="Список подкоманд">help</button>
+				</div>
+				<pre id="engOut" class="eng-out"></pre>
+				<h4>
+					Анимируемые параметры сцены <span class="muted small">(Scene Keys движка)</span>
+					<button id="engCatalogBtn" title="Загрузить каталог из игры">Загрузить</button>
+				</h4>
+				<input id="engCatalogFind" type="text" placeholder="поиск: sun, fog, lens…" autocomplete="off" spellcheck="false" />
+				<div id="engCatalog" class="eng-catalog muted small">—</div>
+			</div>
 			<div data-panel="console" data-title="Консоль" class="pbody console-body">
 				
 				<div id="log" class="log"></div>
@@ -502,6 +526,7 @@
 		<script src="sequencer.js"></script>
 		<script src="freecam.js"></script>
 		<script src="visual.js"></script>
+		<script src="engine.js"></script>
 		<script src="layout.js"></script>
 		<script src="desktop.js"></script>
 	</body>

@@ -15,7 +15,7 @@
 
 | type | Поля | Когда |
 |---|---|---|
-| `hello` | `bridge`, `demoPath`, `demoPathResolved`, `gameDir` | после подключения и по запросу `hello` |
+| `hello` | `bridge`, `demoPath`, `demoPathResolved`, `gameDir`, `native` | после подключения и по запросу `hello`; `native` — ответ `version` нативного моста SourceMVM_adv или `null` (обычный HLAE) |
 | `state` | `playing`, `paused`, `tick`, `time` | при изменении тика (не чаще ~30/с), паузы, и раз в секунду |
 | `gameEvent` | `name`, `tick`, `data` | игровые события из списка ниже |
 | `pong` | `t` | ответ на `ping` |
@@ -24,6 +24,7 @@
 | `cameraState` | `enabled` | камеру переключили командой `mvm_cam_toggle` |
 | `renderProgress` | `index`, `total`, `name`, `phase` (`seek`/`seeking`/`approach`/`recording`), `tick` | ход очереди рендера |
 | `renderDone` | `ok`, `recorded`, `error` | очередь рендера завершена / остановлена |
+| `nativeResult` | `reqId`, `call`, `result` | ответ на `native` |
 | `view` | `user`, `out`: `{x, y, z, rX, rY, rZ, fov}` | ~10/с: вид игры до (`user`) и после (`out`) камеры и эффектов |
 | `error` | `message` | ошибка разбора команды |
 
@@ -70,6 +71,7 @@
 | `render` | `cmd: 'start'`, `items: [{name, from, in, out, camera, fast, pov}]`, `settings: {recordName, fps, preset, wav}` | очередь рендера: для каждого — перемотка на `from` (×8, если `fast`), `spec_player "<pov>"` (если задан), `record take <name>` + `record start` на `in`, `record end` на `out` |
 | `render` | `cmd: 'cancel'` | остановить очередь (`record end`, если идёт запись) |
 | `effects` | `shake: {enabled, onGame, amp, freq, ampKeys, freqKeys}`, `speed: {enabled, keys}`, `dolly: {enabled}` | эффекты камеры: шейк (сумма синусов, фаза по частоте — `camera-eval.js`), `demo_timescale` по дорожке (не во время перемотки / догонки), долли-зум (FOV по расстоянию до цели look-at); `keys: [{t, v, interp}]` |
+| `native` | `reqId`, `call`, `args` | вызов нативного моста движка: `mirv.mvmCall(call, JSON.stringify(args))` (сборка SourceMVM_adv, вызовы `version`, `list`, `cmd {line}`, `state {part}`), ответ `nativeResult` |
 | `seekPrimed` | `fromTick`, `toTick`, `speed`, `pause` | «догонка»: `mirv_deathmsg clear`, перемотка на `fromTick`, проигрывание ×8 до `toTick`, затем скорость `speed` и пауза |
 
 Выполняет сам сервер:

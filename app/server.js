@@ -38,7 +38,8 @@ const UI_TO_HLAE = new Set([
 	'config',
 	'camera',
 	'render',
-	'effects'
+	'effects',
+	'native'
 ]);
 
 const MIME = {

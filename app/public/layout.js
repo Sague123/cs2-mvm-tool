@@ -183,7 +183,7 @@
 			add('events', { referencePanel: 'timeline', direction: 'below' });
 			for (const id of ['segments', 'skins', 'killfeed']) add(id, { referencePanel: 'events', direction: 'within' });
 			add('sequencer', { referencePanel: 'events', direction: 'right' });
-			for (const id of ['camera', 'freecam', 'visual', 'hud']) add(id, { referencePanel: 'sequencer', direction: 'within' });
+			for (const id of ['camera', 'freecam', 'visual', 'engine', 'hud']) add(id, { referencePanel: 'sequencer', direction: 'within' });
 			add('console', { referencePanel: 'sequencer', direction: 'right' });
 			api.getPanel('events').api.setActive();
 			api.getPanel('sequencer').api.setActive();
@@ -198,6 +198,7 @@
 			add('topview', { referencePanel: 'camera', direction: 'right' });
 			add('freecam', { referencePanel: 'topview', direction: 'within' });
 			add('visual', { referencePanel: 'topview', direction: 'within' });
+			add('engine', { referencePanel: 'topview', direction: 'within' });
 			add('console', { referencePanel: 'camera', direction: 'within' });
 			api.getPanel('camera').api.setActive();
 			api.getPanel('topview').api.setActive();
