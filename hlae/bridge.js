@@ -405,8 +405,64 @@
 		enabled: false,
 		holdEnds: false, // держать первый/последний ключ за пределами пути
 		prepared: null,
-		range: null
+		range: null,
+		lookAt: null // { steamId, part: 'eyes'|'body', offsetZ, smooth (0..1) }
 	};
+
+	// Look-at: камера смотрит на игрока (позиция — из ключей, углы pitch/yaw — на цель).
+	let lookAtCache = { steamId: null, ctrlIndex: null, checkedAt: 0 };
+	let lookAtPoint = null; // сглаженная точка цели
+	let prevAbsTime = null;
+
+	function findPawn(steamId) {
+		const t = nowMs();
+		if (lookAtCache.steamId !== steamId || (lookAtCache.ctrlIndex === null && t - lookAtCache.checkedAt > 1000)) {
+			lookAtCache = { steamId, ctrlIndex: null, checkedAt: t };
+			const hi = Math.min(128, safe(() => mirv.getHighestEntityIndex(), 64));
+			for (let i = 1; i <= hi; i++) {
+				const e = safe(() => mirv.getEntityFromIndex(i), null);
+				if (!e || !safe(() => e.isPlayerController(), false)) continue;
+				const sid = safe(() => e.getSteamId(), null);
+				if (sid !== null && sid.toString() === steamId) {
+					lookAtCache.ctrlIndex = i;
+					break;
+				}
+			}
+		}
+		if (lookAtCache.ctrlIndex === null) return null;
+		const ctrl = safe(() => mirv.getEntityFromIndex(lookAtCache.ctrlIndex), null);
+		if (!ctrl) {
+			lookAtCache.ctrlIndex = null;
+			return null;
+		}
+		const h = safe(() => ctrl.getPlayerPawnHandle(), null);
+		if (h === null || !safe(() => mirv.isHandleValid(h), false)) return null;
+		return safe(() => mirv.getEntityFromIndex(mirv.getHandleEntryIndex(h)), null);
+	}
+
+	function applyLookAt(v, frameSec) {
+		const la = camera.lookAt;
+		if (!la || !la.steamId) return v;
+		const pawn = findPawn(la.steamId);
+		if (!pawn) return v;
+		const p = la.part === 'body' ? safe(() => pawn.getOrigin(), null) : safe(() => pawn.getRenderEyeOrigin(), null);
+		if (!p || p.length < 3) return v;
+		const target = [p[0], p[1], p[2] + (la.part === 'body' ? 36 : 0) + (Number(la.offsetZ) || 0)];
+		// Инерция: экспоненциальное сглаживание точки цели.
+		const smooth = Math.min(0.99, Math.max(0, Number(la.smooth) || 0));
+		if (lookAtPoint && smooth > 0 && frameSec > 0) {
+			const a = 1 - Math.exp(-frameSec / (smooth * 0.5));
+			for (let i = 0; i < 3; i++) lookAtPoint[i] += (target[i] - lookAtPoint[i]) * a;
+		} else lookAtPoint = target;
+		const dx = lookAtPoint[0] - v.x;
+		const dy = lookAtPoint[1] - v.y;
+		const dz = lookAtPoint[2] - v.z;
+		const dist = Math.sqrt(dx * dx + dy * dy);
+		if (dist < 1 && Math.abs(dz) < 1) return v;
+		v.yaw = (Math.atan2(dy, dx) * 180) / Math.PI;
+		v.pitch = (-Math.atan2(dz, dist) * 180) / Math.PI;
+		return v;
+	}
 	let lastUserView = null; // вид до нашей подмены (свободная камера / POV)
 	let timeOffset = null; // curTime - demoTime, секунды (для mirv_campath)
 
@@ -423,6 +479,10 @@
 			else camera.enabled = msg.enabled;
 		}
 		if (typeof msg.holdEnds === 'boolean') camera.holdEnds = msg.holdEnds;
+		if (msg.lookAt !== undefined) {
+			camera.lookAt = msg.lookAt && msg.lookAt.steamId ? msg.lookAt : null;
+			lookAtPoint = null;
+		}
 	}
 
 	function captureKey() {
@@ -720,7 +780,9 @@
 		if (!camera.enabled || !camera.prepared || camera.prepared.keys.length === 0) return undefined;
 		const t = dt * TICKRATE;
 		if (!camera.holdEnds && (t < camera.range.start || t > camera.range.end)) return undefined;
-		const v = CameraEval.evaluatePrepared(camera.prepared, t);
+		const frameSec = prevAbsTime === null ? 0 : Math.min(0.5, Math.max(0, e.absTime - prevAbsTime));
+		prevAbsTime = e.absTime;
+		const v = applyLookAt(CameraEval.evaluatePrepared(camera.prepared, t), frameSec);
 		return { x: v.x, y: v.y, z: v.z, rX: v.pitch, rY: v.yaw, rZ: v.roll, fov: v.fov };
 	});
 

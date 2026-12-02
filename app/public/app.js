@@ -38,7 +38,70 @@ function projectDemoPath() {
 	return (app.timeline && app.timeline.path) || (app.hello && (app.hello.demoPathResolved || app.hello.demoPath)) || null;
 }
 
-function saveProjectSoon() {
+// История изменений (undo / redo): снимки всех частей проекта.
+const history = { stack: [], index: -1, applying: false };
+
+function projectSnapshot() {
+	const d = {};
+	for (const [name, part] of Object.entries(app.projectParts)) d[name] = part.get();
+	return JSON.stringify(d);
+}
+
+function recordHistory() {
+	if (history.applying) return;
+	const snap = projectSnapshot();
+	if (history.stack[history.index] === snap) return;
+	history.stack = history.stack.slice(0, history.index + 1);
+	history.stack.push(snap);
+	if (history.stack.length > 200) history.stack.shift();
+	history.index = history.stack.length - 1;
+}
+
+function resetHistory() {
+	history.stack = [projectSnapshot()];
+	history.index = 0;
+}
+
+function applySnapshot(snap) {
+	history.applying = true;
+	try {
+		const d = JSON.parse(snap);
+		for (const [name, part] of Object.entries(app.projectParts)) part.set(d[name] || null);
+	} finally {
+		history.applying = false;
+	}
+	saveProjectSoon({ noHistory: true });
+}
+
+function undo() {
+	if (history.index <= 0) return log('Нечего отменять', 'out');
+	history.index--;
+	applySnapshot(history.stack[history.index]);
+	log('Отменено', 'out');
+}
+
+function redo() {
+	if (history.index >= history.stack.length - 1) return log('Нечего повторять', 'out');
+	history.index++;
+	applySnapshot(history.stack[history.index]);
+	log('Повторено', 'out');
+}
+
+window.addEventListener('keydown', (ev) => {
+	const t = ev.target;
+	if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') return;
+	if (!(ev.ctrlKey || ev.metaKey)) return;
+	if (ev.code === 'KeyZ' && !ev.shiftKey) {
+		ev.preventDefault();
+		undo();
+	} else if ((ev.code === 'KeyZ' && ev.shiftKey) || ev.code === 'KeyY') {
+		ev.preventDefault();
+		redo();
+	}
+});
+
+function saveProjectSoon(opts = {}) {
+	if (!opts.noHistory) recordHistory();
 	clearTimeout(projectSaveTimer);
 	projectSaveTimer = setTimeout(() => {
 		const p = projectDemoPath();
@@ -62,7 +125,10 @@ bus.addEventListener('project', (e) => {
 	if (d.path !== projectDemoPath()) return;
 	projectLoadedFor = d.path;
 	const data = d.data || {};
+	history.applying = true;
 	for (const [name, part] of Object.entries(app.projectParts)) part.set(data[name] || null);
+	history.applying = false;
+	resetHistory();
 	if (d.data) log(`Проект загружен: ${d.file}`, 'out');
 });
 
@@ -106,6 +172,10 @@ function send(obj) {
 function handle(msg) {
 	switch (msg.type) {
 		case 'snapshot':
+			if (msg.bridgePath) {
+				app.bridgePath = msg.bridgePath;
+				$('loadCmd').textContent = loadCommand();
+			}
 			setHlae(msg.hlaeConnected);
 			app.hello = msg.hello;
 			app.state = msg.state;
@@ -194,7 +264,21 @@ function setPill(el, on, text) {
 function setHlae(on) {
 	app.hlaeConnected = on;
 	setPill($('hlaeStatus'), on, on ? 'HLAE: подключён' : 'HLAE: нет связи');
+	$('onboarding').classList.toggle('hidden', on || !app.bridgePath);
 }
+
+function loadCommand() {
+	return `mirv_script_load "${app.bridgePath || '<путь>\\hlae\\bridge.js'}"`;
+}
+
+$('copyLoadCmd').addEventListener('click', async () => {
+	try {
+		await navigator.clipboard.writeText(loadCommand());
+		log('Команда скопирована', 'out');
+	} catch {
+		log('Не удалось скопировать — выделите команду вручную', 'err');
+	}
+});
 
 let autoDemoPath = '';
 function renderHello() {
@@ -912,3 +996,5 @@ $('consoleForm').addEventListener('submit', (ev) => {
 
 connect();
 drawTimeline();
+// Начальная точка истории — после загрузки всех панелей.
+setTimeout(resetHistory, 0);

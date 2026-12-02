@@ -464,3 +464,21 @@ code {
 .skins-table td input.cam-num {
 	width: 92px;
 }
+
+.onboarding {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+	border-color: #5a4a1a;
+	background: #1d1a10;
+}
+.onboarding.hidden {
+	display: none;
+}
+.onboarding code {
+	background: #12151b;
+	padding: 3px 8px;
+	border-radius: 4px;
+	user-select: all;
+}

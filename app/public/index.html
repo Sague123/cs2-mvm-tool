@@ -19,6 +19,13 @@
 			</form>
 		</header>
 
+		<section id="onboarding" class="panel onboarding hidden">
+			<b>Игра не подключена.</b> Запустите CS2 через HLAE, откройте демку и выполните в консоли игры:
+			<code id="loadCmd"></code>
+			<button id="copyLoadCmd">Копировать</button>
+			<span class="muted small">Ключ камеры биндом: <code>bind mouse4 mvm_cam_key</code></span>
+		</section>
+
 		<section class="panel transport">
 			<div class="clock">
 				<div id="tickLabel" class="tick">—</div>
@@ -253,13 +260,29 @@
 						<button id="camGoto" title="Перейти к первому выделенному ключу">К ключу</button>
 						<span id="camInfo" class="muted small"></span>
 					</div>
+					<div class="row">
+						<span class="muted">Смотреть на:</span>
+						<select id="camLookAt" title="Камера наводится на игрока (позиция — из ключей)">
+							<option value="">— по ключам —</option>
+						</select>
+						<select id="camLookPart">
+							<option value="eyes">глаза</option>
+							<option value="body">корпус</option>
+						</select>
+						<label class="muted" for="camLookZ">смещение Z</label>
+						<input id="camLookZ" type="number" step="1" value="0" class="cam-num" />
+						<label class="muted" for="camLookSmooth">инерция</label>
+						<input id="camLookSmooth" type="range" min="0" max="0.9" step="0.05" value="0.2" />
+					</div>
 					<div class="cam-grid">
 						<div class="cam-graph">
 							<div class="row channel-toggles" id="camChannels"></div>
 							<div class="graph-wrap"><canvas id="camGraph"></canvas></div>
 							<div class="muted small">
 								Graph editor: ключ — тянуть (вверх/вниз — значение, влево/вправо — время, Shift — только одно), ручки
-								тангентов у выделенного ключа, колесо — масштаб по времени, клик по пустому месту — перейти.
+								тангентов у выделенного ключа, Shift/Ctrl + рамка — выделение, колесо — масштаб, двойной клик —
+								показать всё, клик по пустому месту — перейти. Ctrl+C / Ctrl+V — копировать ключи / вставить на курсор,
+								Ctrl+Z — отмена.
 							</div>
 						</div>
 						<div class="cam-top">

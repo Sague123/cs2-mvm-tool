@@ -63,7 +63,7 @@
 | `ping` | `t` | ответ `pong` |
 | `hello` | — | повторно прислать `hello` |
 | `config` | `clearDeathmsgOnRoundStart` | настройки моста (очищать киллфид на `round_start`) |
-| `camera` | `cmd: 'set'`, `keys`, `enabled`, `holdEnds` | ключи камеры; мост считает вид каждый кадр (`camera-eval.js`) |
+| `camera` | `cmd: 'set'`, `keys`, `enabled`, `holdEnds`, `lookAt?` | ключи камеры; мост считает вид каждый кадр (`camera-eval.js`); `lookAt: {steamId, part: 'eyes'\|'body', offsetZ, smooth}` — наводить pitch/yaw на игрока |
 | `camera` | `cmd: 'captureKey'` | прислать `cameraKey` для текущего вида |
 | `camera` | `cmd: 'drawPath'`, `enabled`, `step` | нарисовать путь через основной `mirv_campath` (заменяет его ключи) |
 | `render` | `cmd: 'start'`, `items: [{name, from, in, out, camera, fast}]`, `settings: {recordName, fps, preset, wav}` | очередь рендера: для каждого — перемотка на `from` (×8, если `fast`), `record take <name>` + `record start` на `in`, `record end` на `out` |

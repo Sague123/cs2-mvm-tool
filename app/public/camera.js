@@ -16,6 +16,7 @@
 		selected: new Set(),
 		nextId: 1,
 		visible: new Set(['x', 'y', 'z']),
+		lookAt: null, // { steamId, name, part, offsetZ, smooth }
 		graphView: null, // { start, end } в тиках; null = авто
 	};
 	app.camera = cam;
@@ -64,7 +65,9 @@
 		if (!app.hlaeConnected) return;
 		app.ws &&
 			app.ws.readyState === WebSocket.OPEN &&
-			app.ws.send(JSON.stringify({ type: 'camera', cmd: 'set', keys: plainKeys(), enabled: cam.enabled, holdEnds: cam.holdEnds }));
+			app.ws.send(
+				JSON.stringify({ type: 'camera', cmd: 'set', keys: plainKeys(), enabled: cam.enabled, holdEnds: cam.holdEnds, lookAt: cam.lookAt })
+			);
 	}
 
 	cam.select = (id, additive) => {
@@ -124,14 +127,66 @@
 	// Проект (сохранение — app.js)
 	// ---------------------------------------------------------------------
 	app.projectParts.camera = {
-		get: () => ({ keys: plainKeys(), holdEnds: cam.holdEnds }),
+		get: () => ({ keys: plainKeys(), holdEnds: cam.holdEnds, lookAt: cam.lookAt }),
 		set: (data) => {
 			loadKeys((data && data.keys) || []);
 			cam.holdEnds = !!(data && data.holdEnds);
 			$('camHold').checked = cam.holdEnds;
+			cam.lookAt = (data && data.lookAt) || null;
+			renderLookAt();
 			cam.changed({ noSave: true });
 		}
 	};
+
+	// ---------------------------------------------------------------------
+	// Look-at
+	// ---------------------------------------------------------------------
+	function lookAtPlayers() {
+		const map = new Map();
+		for (const p of app.timeline.players || []) if (p.steamid && p.steamid !== '0') map.set(p.steamid, p.name);
+		for (const e of app.events) {
+			if (e.name !== 'player_death' || !e.data) continue;
+			for (const k of ['attacker_info', 'victim_info']) {
+				const i = e.data[k];
+				if (i && i.steamId && i.steamId !== '0' && !map.has(i.steamId)) map.set(i.steamId, i.name || i.steamId);
+			}
+		}
+		return [...map.entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1])));
+	}
+
+	function renderLookAt() {
+		const sel = $('camLookAt');
+		const list = lookAtPlayers();
+		const want = cam.lookAt ? cam.lookAt.steamId : '';
+		const existing = [...sel.options].slice(1).map((o) => o.value).join(',');
+		if (existing !== list.map((p) => p[0]).join(',')) {
+			sel.length = 1;
+			for (const [id, name] of list) sel.add(new Option(name, id));
+			if (want && !list.some((p) => p[0] === want)) sel.add(new Option(cam.lookAt.name || want, want));
+		}
+		sel.value = want;
+		if (cam.lookAt) {
+			$('camLookPart').value = cam.lookAt.part || 'eyes';
+			$('camLookZ').value = cam.lookAt.offsetZ || 0;
+			$('camLookSmooth').value = cam.lookAt.smooth != null ? cam.lookAt.smooth : 0.2;
+		}
+	}
+
+	function lookAtFromUi() {
+		const id = $('camLookAt').value;
+		cam.lookAt = id
+			? {
+					steamId: id,
+					name: $('camLookAt').selectedOptions[0] ? $('camLookAt').selectedOptions[0].textContent : id,
+					part: $('camLookPart').value,
+					offsetZ: Number($('camLookZ').value) || 0,
+					smooth: Number($('camLookSmooth').value) || 0
+				}
+			: null;
+		cam.changed();
+	}
+	for (const id of ['camLookAt', 'camLookPart', 'camLookZ', 'camLookSmooth']) $(id).addEventListener('change', lookAtFromUi);
+	for (const t of ['snapshot', 'tabShown']) bus.addEventListener(t, renderLookAt);
 
 	bus.addEventListener('hlae', (e) => {
 		if (e.detail.connected) setTimeout(syncToGame, 300);
@@ -242,9 +297,52 @@
 		}
 	});
 
+	// Буфер: выделенные ключи со временем относительно первого
+	let clipboard = null;
+	function copySelected() {
+		const sel = cam.keys.filter((k) => cam.selected.has(k.id));
+		if (sel.length === 0) return;
+		const t0 = sel[0].t;
+		clipboard = sel.map((k) => {
+			const o = JSON.parse(JSON.stringify(k));
+			o.t -= t0;
+			delete o.id;
+			return o;
+		});
+		log(`Скопировано ключей: ${clipboard.length}`, 'out');
+	}
+	function pasteAtPlayhead() {
+		if (!clipboard || !app.state || app.state.tick == null) return;
+		const base = app.state.time != null ? app.state.time * 64 : app.state.tick;
+		cam.selected.clear();
+		for (const c of clipboard) {
+			const k = { ...JSON.parse(JSON.stringify(c)), id: cam.nextId++, t: base + c.t };
+			cam.keys.push(k);
+			cam.selected.add(k.id);
+		}
+		log(`Вставлено ключей: ${clipboard.length} на тик ${base.toFixed(1)}`, 'out');
+		cam.changed();
+	}
+
 	window.addEventListener('keydown', (ev) => {
 		const t = ev.target;
 		if (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA') return;
+		if ((ev.ctrlKey || ev.metaKey) && ev.code === 'KeyC' && cam.selected.size) {
+			ev.preventDefault();
+			copySelected();
+			return;
+		}
+		if ((ev.ctrlKey || ev.metaKey) && ev.code === 'KeyV' && clipboard) {
+			ev.preventDefault();
+			pasteAtPlayhead();
+			return;
+		}
+		if ((ev.ctrlKey || ev.metaKey) && ev.code === 'KeyA' && document.querySelector('.tab.active').dataset.tab === 'camera') {
+			ev.preventDefault();
+			for (const k of cam.keys) cam.selected.add(k.id);
+			render();
+			return;
+		}
 		if ((ev.code === 'Delete' || ev.code === 'Backspace') && cam.selected.size) {
 			ev.preventDefault();
 			deleteSelected();
@@ -551,6 +649,12 @@
 				gctx.lineWidth = 1;
 			}
 		}
+		if (gdrag && gdrag.type === 'box') {
+			gctx.strokeStyle = '#ffffffaa';
+			gctx.setLineDash([4, 3]);
+			gctx.strokeRect(gdrag.x0, gdrag.y0, gdrag.x1 - gdrag.x0, gdrag.y1 - gdrag.y0);
+			gctx.setLineDash([]);
+		}
 		gctx._cache = { r, p, ranges, w, h };
 	}
 
@@ -595,6 +699,8 @@
 				r: cache.r,
 				moved: false
 			};
+		} else if (ev.shiftKey || ev.ctrlKey || ev.metaKey) {
+			gdrag = { type: 'box', x0: ev.offsetX, y0: ev.offsetY, x1: ev.offsetX, y1: ev.offsetY, additive: ev.ctrlKey || ev.metaKey };
 		} else {
 			gdrag = { type: 'pan', x0: ev.offsetX, view0: { ...graphRange() }, moved: false };
 		}
@@ -607,6 +713,12 @@
 		const my = ev.clientY - rect.top;
 		const w = gc.clientWidth;
 		const h = gc.clientHeight;
+		if (gdrag.type === 'box') {
+			gdrag.x1 = mx;
+			gdrag.y1 = my;
+			renderGraph();
+			return;
+		}
 		if (gdrag.type === 'pan') {
 			const dx = mx - gdrag.x0;
 			if (Math.abs(dx) > 3) gdrag.moved = true;
@@ -655,6 +767,27 @@
 		if (!gdrag) return;
 		const d = gdrag;
 		gdrag = null;
+		if (d.type === 'box') {
+			const cache = gctx._cache;
+			const [xa, xb] = [Math.min(d.x0, d.x1), Math.max(d.x0, d.x1)];
+			const [ya, yb] = [Math.min(d.y0, d.y1), Math.max(d.y0, d.y1)];
+			if (!d.additive) cam.selected.clear();
+			if (cache) {
+				for (const k of cam.keys) {
+					const x = gx(k.t, cache.r, cache.w);
+					if (x < xa || x > xb) continue;
+					for (const c of CH.filter((q) => cam.visible.has(q))) {
+						const y = gy(k[c], cache.ranges[c], cache.h);
+						if (y >= ya && y <= yb) {
+							cam.selected.add(k.id);
+							break;
+						}
+					}
+				}
+			}
+			render();
+			return;
+		}
 		if (d.type === 'pan' && !d.moved && ev.target === gc) {
 			const cache = gctx._cache;
 			if (cache) seek(Math.round(gt(ev.offsetX, cache.r, cache.w)));

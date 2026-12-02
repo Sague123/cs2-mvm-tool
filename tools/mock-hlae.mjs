@@ -261,15 +261,35 @@ const mainCampath = {
 
 // --- Вид камеры: «свободная камера» пользователя медленно облетает точку -----
 const sim2 = { renderedView: null, overridden: false };
+globalThis.__mockPawnEye = (userId) => pawn(userId).getRenderEyeOrigin();
 function userView() {
 	const a = sim.tick / 640;
 	return { x: 500 * Math.cos(a), y: 500 * Math.sin(a), z: 200, rX: 10, rY: ((a * 180) / Math.PI + 180) % 360, rZ: 0, fov: 90 };
+}
+
+// Пешка игрока: ходит по кругу вокруг своей точки.
+function pawn(userId) {
+	const p = PLAYERS[userId];
+	if (!p) return null;
+	const pos = () => {
+		const a = sim.tick / 200 + userId;
+		return [300 * Math.cos(a) + userId * 50, 300 * Math.sin(a), 0];
+	};
+	return {
+		isPlayerController: () => false,
+		getOrigin: () => pos(),
+		getRenderEyeOrigin: () => {
+			const q = pos();
+			return [q[0], q[1], q[2] + 64];
+		}
+	};
 }
 
 function controller(userId) {
 	const p = PLAYERS[userId];
 	if (!p) return null;
 	return {
+		getPlayerPawnHandle: () => 5000 + userId,
 		isPlayerController: () => true,
 		getSanitizedPlayerName: () => p.name,
 		getPlayerName: () => p.name,
@@ -358,7 +378,10 @@ globalThis.mirv = {
 	getDemoFilePath: () => process.env.MOCK_DEMO || 'replays/mock-match-de_mirage.dem',
 	resolveGamePath: (p) => (path.isAbsolute(p) ? p : `C:\\CS2\\game\\csgo\\${p.replace(/\//g, '\\')}`),
 	getGameDirectory: () => (process.env.MOCK_DEMO ? path.dirname(process.env.MOCK_DEMO) : 'C:\\CS2\\game\\csgo'),
-	getEntityFromIndex: (i) => controller(i - 1)
+	getEntityFromIndex: (i) => (i >= 101 && i <= 110 ? pawn(i - 101) : controller(i - 1)),
+	getHighestEntityIndex: () => 110,
+	isHandleValid: (h) => h >= 5000 && h < 5000 + PLAYERS.length,
+	getHandleEntryIndex: (h) => 101 + (h - 5000)
 };
 
 // ---------------------------------------------------------------------------
@@ -399,6 +422,7 @@ if (process.env.MOCK_STATE_FILE) {
 				view: sim2.renderedView,
 				overridden: sim2.overridden,
 				campathPoints: mainCampath.points.length,
+				pawnEye0: pawn(0).getRenderEyeOrigin(),
 				rec
 			})
 		);
@@ -423,7 +447,7 @@ setInterval(() => {
 	const cv = userView();
 	let result;
 	for (const cb of [...events.cViewRenderSetupView.listeners.values()]) {
-		const r = cb({ curTime: 1000 + sim.tick / TICKRATE, absTime: 0, lastAbsTime: 0, currentView: cv, gameView: cv, lastView: cv, width: 1920, height: 1080 });
+		const r = cb({ curTime: 1000 + sim.tick / TICKRATE, absTime: Date.now() / 1000, lastAbsTime: 1 / TICKRATE, currentView: cv, gameView: cv, lastView: cv, width: 1920, height: 1080 });
 		if (r !== undefined) result = r;
 	}
 	sim2.overridden = result !== undefined;

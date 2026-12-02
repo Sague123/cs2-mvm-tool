@@ -14,7 +14,9 @@ import { allKits, demoToolAvailable, demoToolPath, listSkins, loadTimeline, patc
 
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT) || 31337;
-const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
+const APP_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.join(APP_DIR, 'public');
+const BRIDGE_PATH = path.resolve(APP_DIR, '..', 'hlae', 'bridge.js');
 const MAX_EVENTS = 20000;
 
 // Команды, которые UI может отправить в игру.
@@ -69,7 +71,8 @@ function snapshot() {
 		state,
 		events,
 		timeline,
-		demoTool: { available: demoToolAvailable(), path: demoToolPath() }
+		demoTool: { available: demoToolAvailable(), path: demoToolPath() },
+		bridgePath: BRIDGE_PATH
 	};
 }
 
@@ -318,7 +321,7 @@ wssUi.on('connection', (ws) => {
 
 server.listen(PORT, HOST, () => {
 	console.log(`cs2-mvm-tool: интерфейс на http://${HOST}:${PORT}`);
-	console.log(`В игре: mirv_script_load "<путь к репозиторию>\\hlae\\bridge.js"`);
+	console.log(`В игре: mirv_script_load "${BRIDGE_PATH}"`);
 	console.log(
 		demoToolAvailable()
 			? `demo-tool: ${demoToolPath()}`
