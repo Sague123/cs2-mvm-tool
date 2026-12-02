@@ -19,7 +19,7 @@ if (typeof mirv === 'undefined' || !mirv.events || !mirv.events.cViewRenderSetup
 		mirv.warning('[cs2-mvm-tool] Нужен HLAE 2.191.0 или новее (нет mirv.events). Обновите HLAE.\n');
 } else {
 	const ID = 'cs2-mvm-tool/bridge';
-	const BRIDGE_VERSION = '0.5.0';
+	const BRIDGE_VERSION = '0.6.0';
 	// 127.0.0.1, а не localhost: на Windows localhost может резолвиться в ::1.
 	const WS_ADDRESS = 'ws://127.0.0.1:31337/mirv?hlae=1';
 
@@ -234,11 +234,36 @@ if (typeof mirv === 'undefined' || !mirv.events || !mirv.events.cViewRenderSetup
 		}
 	}
 
+	// ---------------------------------------------------------------------
+	// Нативный мост движка SourceMVM_adv: mirv.mvmCall(name, argsJson) -> JSON-текст.
+	// В обычном HLAE функции нет — тогда нативные панели недоступны.
+	// ---------------------------------------------------------------------
+	function nativeAvailable() {
+		return typeof mirv.mvmCall === 'function';
+	}
+
+	function nativeCall(name, args) {
+		if (!nativeAvailable()) return { error: 'нужна сборка SourceMVM_adv (в этом HLAE нет mirv.mvmCall)' };
+		let raw;
+		try {
+			raw = mirv.mvmCall(String(name), args === undefined || args === null ? undefined : JSON.stringify(args));
+		} catch (e) {
+			return { error: String(e) };
+		}
+		if (raw === undefined) return { error: 'неизвестный вызов: ' + name };
+		try {
+			return JSON.parse(raw);
+		} catch (e) {
+			return { raw: String(raw) };
+		}
+	}
+
 	function sendHello() {
 		const demoPath = safe(() => mirv.getDemoFilePath(), null);
 		conn.send({
 			type: 'hello',
 			bridge: BRIDGE_VERSION,
+			native: nativeAvailable() ? safe(() => nativeCall('version'), null) : null,
 			demoPath,
 			demoPathResolved: demoPath ? safe(() => mirv.resolveGamePath(demoPath), null) : null,
 			gameDir: safe(() => mirv.getGameDirectory(), null)
@@ -859,6 +884,10 @@ if (typeof mirv === 'undefined' || !mirv.events || !mirv.events.cViewRenderSetup
 				break;
 			case 'exec':
 				if (typeof msg.cmd === 'string' && msg.cmd.length > 0) exec(msg.cmd);
+				break;
+			case 'native':
+				// Вызов нативного моста; ответ — по reqId
+				conn.send({ type: 'nativeResult', reqId: msg.reqId, call: msg.call, result: nativeCall(msg.call, msg.args) });
 				break;
 			case 'seek': {
 				const tick = Math.max(0, Math.floor(Number(msg.tick) || 0));

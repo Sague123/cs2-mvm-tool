@@ -752,3 +752,54 @@ body.compact-mode .transport {
 	padding-top: 4px;
 	padding-bottom: 4px;
 }
+
+/* Панель «Движок» */
+.engine-status {
+	padding: 6px 8px;
+	border-radius: 6px;
+	background: rgba(255, 255, 255, 0.04);
+	margin-bottom: 6px;
+}
+.engine-status.ok {
+	color: #8fd29c;
+}
+.engine-status.warn {
+	color: #e4ba69;
+}
+.eng-out {
+	max-height: 220px;
+	overflow: auto;
+	white-space: pre-wrap;
+	background: rgba(0, 0, 0, 0.3);
+	border-radius: 6px;
+	padding: 6px 8px;
+	font-size: 12px;
+	min-height: 2.5em;
+}
+#engCatalogFind {
+	width: 100%;
+	margin-bottom: 6px;
+}
+.eng-catalog {
+	max-height: 320px;
+	overflow: auto;
+}
+.eng-family {
+	font-weight: 600;
+	margin: 8px 0 2px;
+	color: var(--text, #ddd);
+}
+.eng-chan {
+	display: grid;
+	grid-template-columns: 1fr 1fr auto;
+	gap: 8px;
+	padding: 2px 4px;
+	border-radius: 4px;
+}
+.eng-chan:hover {
+	background: rgba(255, 255, 255, 0.05);
+}
+.eng-id {
+	font-family: ui-monospace, monospace;
+	opacity: 0.7;
+}

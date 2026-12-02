@@ -375,7 +375,77 @@ function exec(cmd) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Эмуляция нативного моста SourceMVM_adv (MOCK_NATIVE=1): mirv.mvmCall(name, argsJson)
+// Ответы повторяют форму настоящих вызовов (Docs/features/tool-bridge.md в SourceMVM_adv).
+// ---------------------------------------------------------------------------
+const nativeSim = {
+	lens: { dof: false, focus: 300, aperture: 2.8, flare: false },
+	env: { enabled: false, exposure: 1, timeOfDay: 12 },
+	log: []
+};
+const NATIVE_CALLS = ['cmd', 'list', 'state', 'version'];
+const NATIVE_CATALOG = [
+	{ id: 'exposure', label: 'Exposure', family: 'Lighting', group: 'Sun', groupId: 'sun', type: 'float', components: 1, min: 0, max: 4 },
+	{ id: 'lightDirection.yaw', label: 'Sun rotate', family: 'Lighting', group: 'Sun', groupId: 'sun', type: 'angle', components: 1, min: -180, max: 180 },
+	{ id: 'env.timeOfDay', label: 'Time of day', family: 'Environment', group: 'Sky', groupId: 'sky', type: 'float', components: 1, min: 0, max: 24 },
+	{ id: 'env.vignette', label: 'Vignette', family: 'Environment', group: 'Looks', groupId: 'looks', type: 'float', components: 1, min: 0, max: 1 },
+	{ id: 'lens.focus', label: 'Focus distance', family: 'Lens', group: 'Depth of field', groupId: 'dof', type: 'float', components: 1, min: 1, max: 8192 },
+	{ id: 'lens.aperture', label: 'Aperture', family: 'Lens', group: 'Depth of field', groupId: 'dof', type: 'float', components: 1, min: 0.7, max: 32 },
+	{ id: 'skyColor', label: 'Sky tint colour', family: 'Weather', group: 'Sky', groupId: 'sky', type: 'colour', components: 3, min: 0, max: 1 }
+];
+
+function nativeCmd(line) {
+	const parts = line.trim().split(/\s+/);
+	const sub = (parts[0] || '').toLowerCase();
+	nativeSim.log.push(line);
+	if (sub === 'health') return { output: 'mirv_filmmaker health (эмулятор): render pump ok, main pump ok\n', warnings: '' };
+	if (sub === 'lens') {
+		if (parts[1] === 'state') return { output: `[lens][state] ${JSON.stringify(nativeSim.lens)}\n`, warnings: '' };
+		if (parts[1] === 'dof' || parts[1] === 'flare') {
+			nativeSim.lens[parts[1]] = parts[2] === 'on' || parts[2] === '1';
+			return { output: `lens ${parts[1]} ${nativeSim.lens[parts[1]] ? 'on' : 'off'}\n`, warnings: '' };
+		}
+		if (parts[1] === 'set' && parts[2] in nativeSim.lens) {
+			nativeSim.lens[parts[2]] = Number(parts[3]);
+			return { output: `lens ${parts[2]} = ${parts[3]}\n`, warnings: '' };
+		}
+	}
+	return { output: '', warnings: `mirv_filmmaker: неизвестная команда эмулятора: ${line}\n` };
+}
+
+function mvmCall(name, argsJson) {
+	if (!NATIVE_CALLS.includes(name)) return undefined;
+	let args = null;
+	if (argsJson !== undefined && argsJson !== '') {
+		try {
+			args = JSON.parse(argsJson);
+		} catch {
+			return JSON.stringify({ error: 'malformed args JSON' });
+		}
+	}
+	switch (name) {
+		case 'version':
+			return JSON.stringify({ api: 1, fork: 'SourceMVM_adv', runtime: 'эмулятор', calls: NATIVE_CALLS });
+		case 'list':
+			return JSON.stringify(NATIVE_CALLS.map((n) => ({ name: n, help: '' })));
+		case 'cmd':
+			if (!args || !args.line) return JSON.stringify({ error: 'usage: {"line":"<mirv_filmmaker arguments>"}' });
+			return JSON.stringify(nativeCmd(String(args.line)));
+		case 'state': {
+			const part = args && args.part;
+			if (part === 'config') return JSON.stringify({ enabled: false, demo: true, lens: nativeSim.lens, env: nativeSim.env });
+			if (part === 'editor') return JSON.stringify({ enabled: false });
+			if (part === 'scenekeys') return JSON.stringify({ catalog: NATIVE_CATALOG, armed: {}, byField: {}, rev: 0 });
+			if (part === 'channels') return JSON.stringify([]);
+			return JSON.stringify({ error: 'part must be config, editor, scenekeys or channels' });
+		}
+	}
+	return undefined;
+}
+
 globalThis.mirv = {
+	...(process.env.MOCK_NATIVE ? { mvmCall } : {}),
 	events,
 	connect_async,
 	exec,
@@ -437,7 +507,8 @@ if (process.env.MOCK_STATE_FILE) {
 				campathPoints: mainCampath.points.length,
 				freecam,
 				pawnEye0: pawn(0).getRenderEyeOrigin(),
-				rec
+				rec,
+				native: process.env.MOCK_NATIVE ? nativeSim : null
 			})
 		);
 	}, 200);
