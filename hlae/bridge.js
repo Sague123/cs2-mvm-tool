@@ -8,10 +8,14 @@
 //
 // Требуется HLAE 2.191.0+ (mirv.events, getDemoFilePath).
 // Протокол сообщений описан в docs/PROTOCOL.md.
+//
+// Консольные команды (можно забиндить):
+//   mvm_cam_key     — поставить ключ камеры в текущем виде и моменте демки
+//   mvm_cam_toggle  — включить / выключить камеру из приложения
 
 {
 	const ID = 'cs2-mvm-tool/bridge';
-	const BRIDGE_VERSION = '0.2.0';
+	const BRIDGE_VERSION = '0.3.0';
 	// 127.0.0.1, а не localhost: на Windows localhost может резолвиться в ::1.
 	const WS_ADDRESS = 'ws://127.0.0.1:31337/mirv?hlae=1';
 
@@ -238,6 +242,223 @@
 	}
 
 	// ---------------------------------------------------------------------
+	// Камера: ключи из приложения, расчёт каждый кадр (общий код с интерфейсом)
+	// ---------------------------------------------------------------------
+	// <camera-eval> — сгенерировано tools/sync-camera-eval.mjs из app/public/camera-eval.js, не редактировать
+	// cs2-mvm-tool: расчёт камеры по ключам.
+	//
+	// ОДИН И ТОТ ЖЕ КОД работает в интерфейсе (превью, graph editor) и в игре
+	// (hlae/bridge.js содержит копию между метками camera-eval). После правки этого
+	// файла выполните: node tools/sync-camera-eval.mjs
+	//
+	// Ключ: { id, t (тик, дробный), x, y, z, pitch, yaw, roll, fov,
+	//         interp: 'bezier' | 'linear' | 'hold'   — как идти к СЛЕДУЮЩЕМУ ключу,
+	//         tan: { <канал>: { mode: 'auto' | 'flat' | 'linear' | 'user', in, out } } }
+	// Каждый канал — отдельная кривая значения от времени (как в graph editor UE / AE).
+	// Наклоны тангентов — в единицах канала за тик.
+
+	(function (root) {
+		'use strict';
+
+		var CHANNELS = ['x', 'y', 'z', 'pitch', 'yaw', 'roll', 'fov'];
+		var POSITION = { x: true, y: true, z: true };
+
+		function sortKeys(keys) {
+			var ks = keys.slice();
+			ks.sort(function (a, b) {
+				return a.t - b.t;
+			});
+			return ks;
+		}
+
+		function tanOf(k, ch) {
+			return (k.tan && k.tan[ch]) || null;
+		}
+
+		function sign(v) {
+			return v > 0 ? 1 : v < 0 ? -1 : 0;
+		}
+
+		// Наклоны (in/out) каждого ключа для канала.
+		function slopes(ks, ch) {
+			var n = ks.length;
+			var res = new Array(n);
+			for (var i = 0; i < n; i++) {
+				var k = ks[i];
+				var tm = tanOf(k, ch);
+				var mode = (tm && tm.mode) || 'auto';
+				var dPrev = i > 0 ? (k[ch] - ks[i - 1][ch]) / Math.max(1e-6, k.t - ks[i - 1].t) : null;
+				var dNext = i < n - 1 ? (ks[i + 1][ch] - k[ch]) / Math.max(1e-6, ks[i + 1].t - k.t) : null;
+				if (mode === 'user') {
+					var sin = typeof tm.in === 'number' ? tm.in : 0;
+					var sout = typeof tm.out === 'number' ? tm.out : sin;
+					res[i] = { in: sin, out: sout };
+				} else if (mode === 'flat' || n < 2) {
+					res[i] = { in: 0, out: 0 };
+				} else if (mode === 'linear') {
+					res[i] = {
+						in: dPrev !== null ? dPrev : dNext,
+						out: dNext !== null ? dNext : dPrev
+					};
+				} else {
+					// auto: на краях — плавный старт/остановка (наклон 0);
+					// внутри — Catmull-Rom; для углов и FOV — без перелёта (монотонно).
+					var m = 0;
+					if (dPrev !== null && dNext !== null) {
+						m = (ks[i + 1][ch] - ks[i - 1][ch]) / Math.max(1e-6, ks[i + 1].t - ks[i - 1].t);
+						if (!POSITION[ch]) {
+							if (sign(dPrev) !== sign(dNext) || dPrev === 0 || dNext === 0) m = 0;
+							else m = sign(m) * Math.min(Math.abs(m), 3 * Math.abs(dPrev), 3 * Math.abs(dNext));
+						}
+					}
+					res[i] = { in: m, out: m };
+				}
+			}
+			return res;
+		}
+
+		function prepare(keys) {
+			var ks = sortKeys(keys || []);
+			var sl = {};
+			for (var c = 0; c < CHANNELS.length; c++) sl[CHANNELS[c]] = slopes(ks, CHANNELS[c]);
+			return { keys: ks, slopes: sl };
+		}
+
+		// Индекс ключа i такой, что keys[i].t <= t < keys[i+1].t
+		function segmentIndex(ks, t) {
+			var lo = 0;
+			var hi = ks.length - 1;
+			while (lo < hi - 1) {
+				var mid = (lo + hi) >> 1;
+				if (ks[mid].t <= t) lo = mid;
+				else hi = mid;
+			}
+			return lo;
+		}
+
+		function evalChannelPrepared(p, ch, t) {
+			var ks = p.keys;
+			var n = ks.length;
+			if (n === 0) return null;
+			if (n === 1 || t <= ks[0].t) return ks[0][ch];
+			if (t >= ks[n - 1].t) return ks[n - 1][ch];
+			var i = segmentIndex(ks, t);
+			var a = ks[i];
+			var b = ks[i + 1];
+			var dt = b.t - a.t;
+			if (dt <= 0) return b[ch];
+			var s = (t - a.t) / dt;
+			var interp = a.interp || 'bezier';
+			if (interp === 'hold') return a[ch];
+			if (interp === 'linear') return a[ch] + (b[ch] - a[ch]) * s;
+			var m0 = p.slopes[ch][i].out * dt;
+			var m1 = p.slopes[ch][i + 1].in * dt;
+			var s2 = s * s;
+			var s3 = s2 * s;
+			return (2 * s3 - 3 * s2 + 1) * a[ch] + (s3 - 2 * s2 + s) * m0 + (-2 * s3 + 3 * s2) * b[ch] + (s3 - s2) * m1;
+		}
+
+		function evaluatePrepared(p, t) {
+			if (p.keys.length === 0) return null;
+			var out = {};
+			for (var c = 0; c < CHANNELS.length; c++) out[CHANNELS[c]] = evalChannelPrepared(p, CHANNELS[c], t);
+			return out;
+		}
+
+		function range(keys) {
+			if (!keys || keys.length === 0) return null;
+			var lo = Infinity;
+			var hi = -Infinity;
+			for (var i = 0; i < keys.length; i++) {
+				if (keys[i].t < lo) lo = keys[i].t;
+				if (keys[i].t > hi) hi = keys[i].t;
+			}
+			return { start: lo, end: hi };
+		}
+
+		// Привести угол к ближайшему к reference (чтобы поворот шёл коротким путём).
+		function unwrapAngle(value, reference) {
+			var v = value;
+			while (v - reference > 180) v -= 360;
+			while (v - reference < -180) v += 360;
+			return v;
+		}
+
+		root.CameraEval = {
+			CHANNELS: CHANNELS,
+			prepare: prepare,
+			evaluatePrepared: evaluatePrepared,
+			evalChannelPrepared: evalChannelPrepared,
+			evaluate: function (keys, t) {
+				return evaluatePrepared(prepare(keys), t);
+			},
+			slopes: slopes,
+			range: range,
+			unwrapAngle: unwrapAngle
+		};
+	})(typeof globalThis !== 'undefined' ? globalThis : this);
+	// </camera-eval>
+	const CameraEval = globalThis.CameraEval;
+	const TICKRATE = 64;
+
+	const camera = {
+		enabled: false,
+		holdEnds: false, // держать первый/последний ключ за пределами пути
+		prepared: null,
+		range: null
+	};
+	let lastUserView = null; // вид до нашей подмены (свободная камера / POV)
+	let timeOffset = null; // curTime - demoTime, секунды (для mirv_campath)
+
+	function cameraSet(msg) {
+		if (Array.isArray(msg.keys)) {
+			const keys = msg.keys.filter(
+				(k) => k && typeof k.t === 'number' && CameraEval.CHANNELS.every((c) => typeof k[c] === 'number')
+			);
+			camera.prepared = CameraEval.prepare(keys);
+			camera.range = CameraEval.range(keys);
+		}
+		if (typeof msg.enabled === 'boolean') camera.enabled = msg.enabled;
+		if (typeof msg.holdEnds === 'boolean') camera.holdEnds = msg.holdEnds;
+	}
+
+	function captureKey() {
+		const dt = safe(() => mirv.getDemoTime(), null);
+		if (dt === null || !lastUserView) {
+			mirv.warning('[cs2-mvm-tool] Ключ не поставлен: нет демки или вида камеры\n');
+			return;
+		}
+		conn.send({ type: 'cameraKey', tick: dt * TICKRATE, view: lastUserView });
+		mirv.message('[cs2-mvm-tool] Ключ камеры: тик ' + (dt * TICKRATE).toFixed(1) + '\n');
+	}
+
+	// Нарисовать путь камеры в мире через основной mirv_campath (заменяет его содержимое).
+	function drawPath(enabled, stepTicks) {
+		const cp = safe(() => mirv.getMainCampath(), null);
+		if (!cp) return;
+		if (!enabled) {
+			cp.clear();
+			exec('mirv_campath draw enabled 0');
+			return;
+		}
+		if (!camera.prepared || camera.prepared.keys.length < 2 || timeOffset === null) {
+			mirv.warning('[cs2-mvm-tool] Путь: нужно минимум 2 ключа и проигрываемая демка\n');
+			return;
+		}
+		const step = Math.max(1, Number(stepTicks) || 4);
+		cp.clear();
+		cp.enabled = false; // только отрисовка, камерой управляет мост
+		for (let t = camera.range.start; t <= camera.range.end + 1e-6; t += step) {
+			const v = CameraEval.evaluatePrepared(camera.prepared, t);
+			const q = AdvancedfxMathQuaternion.fromQREulerAngles(
+				AdvancedfxMathQREulerAngles.fromQEulerAngles(new AdvancedfxMathQEulerAngles(v.pitch, v.yaw, v.roll))
+			);
+			cp.add(t / TICKRATE + timeOffset, new AdvancedfxCampathValue(new AdvancedfxMathVector3(v.x, v.y, v.z), q, v.fov, false));
+		}
+		exec('mirv_campath draw enabled 1');
+	}
+
+	// ---------------------------------------------------------------------
 	// Входящие команды от приложения
 	// ---------------------------------------------------------------------
 	function exec(cmd) {
@@ -289,6 +510,11 @@
 			case 'config':
 				if (typeof msg.clearDeathmsgOnRoundStart === 'boolean')
 					config.clearDeathmsgOnRoundStart = msg.clearDeathmsgOnRoundStart;
+				break;
+			case 'camera':
+				if (msg.cmd === 'set') cameraSet(msg);
+				else if (msg.cmd === 'captureKey') captureKey();
+				else if (msg.cmd === 'drawPath') drawPath(msg.enabled !== false, msg.step);
 				break;
 			case 'seekPrimed': {
 				const from = Math.max(0, Math.floor(Number(msg.fromTick) || 0));
@@ -365,6 +591,44 @@
 
 	mirv.events.clientFrameStageNotify.off(ID);
 	mirv.events.gameEvent.off(ID);
+	mirv.events.cViewRenderSetupView.off(ID);
+
+	mirv.events.cViewRenderSetupView.on(ID, (e) => {
+		if (globalThis[globalKey] !== bridge) return undefined;
+		const cv = e.currentView;
+		lastUserView = { x: cv.x, y: cv.y, z: cv.z, pitch: cv.rX, yaw: cv.rY, roll: cv.rZ, fov: cv.fov };
+		const dt = safe(() => mirv.getDemoTime(), null);
+		if (dt === null) return undefined;
+		timeOffset = e.curTime - dt;
+		if (!camera.enabled || !camera.prepared || camera.prepared.keys.length === 0) return undefined;
+		const t = dt * TICKRATE;
+		if (!camera.holdEnds && (t < camera.range.start || t > camera.range.end)) return undefined;
+		const v = CameraEval.evaluatePrepared(camera.prepared, t);
+		return { x: v.x, y: v.y, z: v.z, rX: v.pitch, rY: v.yaw, rZ: v.roll, fov: v.fov };
+	});
+
+	// Консольные команды
+	if (previous && previous.commands) {
+		for (const c of previous.commands) {
+			try {
+				c.unregister();
+			} catch (e) {
+				// ignore
+			}
+		}
+	}
+	bridge.commands = [];
+	if (typeof AdvancedfxConCommand !== 'undefined') {
+		const keyCmd = new AdvancedfxConCommand(() => captureKey());
+		keyCmd.register('mvm_cam_key', 'cs2-mvm-tool: поставить ключ камеры');
+		const toggleCmd = new AdvancedfxConCommand(() => {
+			camera.enabled = !camera.enabled;
+			conn.send({ type: 'cameraState', enabled: camera.enabled });
+			mirv.message('[cs2-mvm-tool] Камера ' + (camera.enabled ? 'включена' : 'выключена') + '\n');
+		});
+		toggleCmd.register('mvm_cam_toggle', 'cs2-mvm-tool: включить / выключить камеру');
+		bridge.commands.push(keyCmd, toggleCmd);
+	}
 
 	mirv.events.clientFrameStageNotify.on(ID, (e) => {
 		if (globalThis[globalKey] !== bridge) return; // устаревшая версия скрипта

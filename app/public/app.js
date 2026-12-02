@@ -96,6 +96,9 @@ function handle(msg) {
 			renderState();
 			drawTimeline();
 			break;
+		case 'cameraState':
+			log(msg.enabled ? 'Камера включена (из игры)' : 'Камера выключена (из игры)', 'out');
+			break;
 		case 'gameEvent':
 			app.events.push(msg);
 			onEventsChanged(false);
@@ -380,7 +383,7 @@ $('eventList').addEventListener('click', (ev) => {
 // ---------------------------------------------------------------------------
 const canvas = $('timeline');
 const ctx = canvas.getContext('2d');
-const LANES = { rounds: 22, kills: 70, bomb: 120 };
+const LANES = { rounds: 22, kills: 64, bomb: 104, camera: 146 };
 const PAD_L = 56; // место под подписи дорожек
 const PAD_R = 12;
 
@@ -437,6 +440,7 @@ function draw() {
 	ctx.fillText('раунды', 6, LANES.rounds);
 	ctx.fillText('киллы', 6, LANES.kills);
 	ctx.fillText('бомба', 6, LANES.bomb);
+	ctx.fillText('камера', 6, LANES.camera);
 
 	// Всё, что левее PAD_L, обрезаем — там подписи дорожек
 	ctx.save();
@@ -534,6 +538,30 @@ function draw() {
 		}
 	}
 
+	// Камера: отрезок и ключи
+	app.camHits = [];
+	if (app.camera && app.camera.keys.length) {
+		const ks = app.camera.keys;
+		const x1 = xOf(ks[0].t, r, w);
+		const x2 = xOf(ks[ks.length - 1].t, r, w);
+		ctx.fillStyle = app.camera.enabled ? '#ff5a3640' : '#ffffff18';
+		ctx.fillRect(x1, LANES.camera - 3, Math.max(1, x2 - x1), 6);
+		for (const k of ks) {
+			const x = xOf(k.t, r, w);
+			if (x < -8 || x > w + 8) continue;
+			const sel = app.camera.selected.has(k.id);
+			ctx.fillStyle = sel ? '#fff' : app.camera.enabled ? '#ff5a36' : '#9aa3b5';
+			ctx.beginPath();
+			ctx.moveTo(x, LANES.camera - 7);
+			ctx.lineTo(x + 6, LANES.camera);
+			ctx.lineTo(x, LANES.camera + 7);
+			ctx.lineTo(x - 6, LANES.camera);
+			ctx.closePath();
+			ctx.fill();
+			app.camHits.push({ x, y: LANES.camera, key: k });
+		}
+	}
+
 	// Курсор воспроизведения
 	if (app.state && app.state.tick != null) {
 		const x = xOf(app.state.tick, r, w);
@@ -580,9 +608,64 @@ function tooltipText(e) {
 	return `${fmtTime(tickToTime(e.tick))} · ${describe(e)}`;
 }
 
+function camKeyAt(x, y) {
+	let best = null;
+	let bestD = 81;
+	for (const h of app.camHits || []) {
+		const d = (h.x - x) ** 2 + (h.y - y) ** 2;
+		if (d < bestD) {
+			bestD = d;
+			best = h.key;
+		}
+	}
+	return best;
+}
+
 let drag = null;
+let keyDrag = null;
 canvas.addEventListener('mousedown', (ev) => {
+	const ck = app.camera && camKeyAt(ev.offsetX, ev.offsetY);
+	if (ck) {
+		if (!app.camera.selected.has(ck.id) || ev.ctrlKey || ev.metaKey) app.camera.select(ck.id, ev.ctrlKey || ev.metaKey);
+		const origTimes = new Map(app.camera.keys.filter((k) => app.camera.selected.has(k.id)).map((k) => [k.id, k.t]));
+		keyDrag = { x0: ev.offsetX, origTimes, key: ck, orig: ck.t, moved: false };
+		return;
+	}
 	drag = { x0: ev.offsetX, view0: { ...range() }, moved: false };
+});
+// Перетаскивание ключей камеры по времени; одиночный ключ липнет к событиям (Shift — без привязки).
+window.addEventListener('mousemove', (ev) => {
+	if (!keyDrag) return;
+	const rect = canvas.getBoundingClientRect();
+	const mx = ev.clientX - rect.left;
+	const w = canvas.clientWidth;
+	const r = range();
+	const dx = mx - keyDrag.x0;
+	if (Math.abs(dx) > 2) keyDrag.moved = true;
+	if (!keyDrag.moved) return;
+	let dt = (dx / (w - PAD_L - PAD_R)) * (r.end - r.start);
+	if (keyDrag.origTimes.size === 1 && !ev.shiftKey) {
+		const target = keyDrag.orig + dt;
+		const tx = xOf(target, r, w);
+		let snap = null;
+		let bestD = 7;
+		for (const it of app.drawn || []) {
+			const d = Math.abs(it.x - tx);
+			if (d < bestD) {
+				bestD = d;
+				snap = it.e.tick;
+			}
+		}
+		if (snap !== null) dt = snap - keyDrag.orig;
+	}
+	app.camera.moveKeysTo(keyDrag.origTimes, Math.round(dt * 4) / 4);
+	app.camera.changed({ noSave: true });
+});
+window.addEventListener('mouseup', () => {
+	if (!keyDrag) return;
+	const moved = keyDrag.moved;
+	keyDrag = null;
+	if (moved) app.camera.changed();
 });
 window.addEventListener('mouseup', (ev) => {
 	if (!drag) return;
@@ -606,10 +689,20 @@ canvas.addEventListener('mousemove', (ev) => {
 		}
 		return;
 	}
-	const hit = nearestDrawn(ev.offsetX, ev.offsetY);
+	if (keyDrag) return;
+	const ck = app.camera && camKeyAt(ev.offsetX, ev.offsetY);
+	const hit = ck ? null : nearestDrawn(ev.offsetX, ev.offsetY);
 	app.hoverEvent = hit;
 	const tip = $('tooltip');
-	if (hit) {
+	canvas.style.cursor = ck ? 'ew-resize' : 'crosshair';
+	if (ck) {
+		const idx = app.camera.keys.indexOf(ck) + 1;
+		tip.textContent = `Ключ камеры ${idx} · тик ${ck.t.toFixed(1)} · ${fmtTime(tickToTime(ck.t))} — тянуть по времени`;
+		tip.classList.remove('hidden');
+		const half = tip.offsetWidth / 2;
+		tip.style.left = `${Math.min(Math.max(xOf(ck.t, range(), w), half + 2), w - half - 2)}px`;
+		tip.style.top = `${LANES.camera}px`;
+	} else if (hit) {
 		tip.textContent = tooltipText(hit.e);
 		tip.classList.remove('hidden');
 		const half = tip.offsetWidth / 2;

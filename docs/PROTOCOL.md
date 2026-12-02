@@ -20,6 +20,8 @@
 | `gameEvent` | `name`, `tick`, `data` | игровые события из списка ниже |
 | `pong` | `t` | ответ на `ping` |
 | `primed` | `ok`, `tick` | «догонка» (`seekPrimed`) завершена |
+| `cameraKey` | `tick` (дробный), `view: {x, y, z, pitch, yaw, roll, fov}` | ключ камеры (кнопка в UI или `mvm_cam_key`) |
+| `cameraState` | `enabled` | камеру переключили командой `mvm_cam_toggle` |
 | `error` | `message` | ошибка разбора команды |
 
 Пересылаемые события: `player_death`, `round_start`, `round_freeze_end`, `round_end`,
@@ -59,6 +61,9 @@
 | `ping` | `t` | ответ `pong` |
 | `hello` | — | повторно прислать `hello` |
 | `config` | `clearDeathmsgOnRoundStart` | настройки моста (очищать киллфид на `round_start`) |
+| `camera` | `cmd: 'set'`, `keys`, `enabled`, `holdEnds` | ключи камеры; мост считает вид каждый кадр (`camera-eval.js`) |
+| `camera` | `cmd: 'captureKey'` | прислать `cameraKey` для текущего вида |
+| `camera` | `cmd: 'drawPath'`, `enabled`, `step` | нарисовать путь через основной `mirv_campath` (заменяет его ключи) |
 | `seekPrimed` | `fromTick`, `toTick`, `speed`, `pause` | «догонка»: `mirv_deathmsg clear`, перемотка на `fromTick`, проигрывание ×8 до `toTick`, затем скорость `speed` и пауза |
 
 Выполняет сам сервер:
@@ -70,3 +75,12 @@
 | `skinsList` | `path` | скины демки (`demo-tool skins --json`) |
 | `kits` | — | все paint kit (`demo-tool kits --json`) |
 | `skinsPatch` | `path`, `rules`, `output?` | записать демку с новыми скинами (`demo-tool patch`) |
+| `projectLoad` | `path` (демка) | ответ `project` {`path`, `file`, `data`} — проект `<демка>.mvm.json` |
+| `projectSave` | `path`, `data` | сохранить проект рядом с демкой |
+
+## Ключ камеры
+
+`{ id, t, x, y, z, pitch, yaw, roll, fov, interp, tan }` — `t` в тиках (дробный), углы в градусах
+(pitch = rX, yaw = rY, roll = rZ в HLAE), `interp` — как идти к следующему ключу (`bezier` | `linear` | `hold`),
+`tan[канал] = { mode: 'auto' | 'flat' | 'linear' | 'user', in, out }` — наклоны в единицах за тик.
+Время камеры — `mirv.getDemoTime() × 64` (плавное, с интерполяцией между тиками).

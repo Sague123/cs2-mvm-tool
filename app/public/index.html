@@ -85,6 +85,7 @@
 					<button class="tab active" data-tab="events">События <span id="eventCount" class="muted"></span></button>
 					<button class="tab" data-tab="skins">Скины</button>
 					<button class="tab" data-tab="killfeed">Киллфид</button>
+					<button class="tab" data-tab="camera">Камера <span id="camCount" class="muted"></span></button>
 					<button class="tab" data-tab="world">Мир</button>
 				</nav>
 				<div class="tab-body" data-tab-body="events">
@@ -153,6 +154,79 @@
 					</p>
 				</div>
 
+				<div class="tab-body hidden" data-tab-body="camera">
+					<div class="row">
+						<button id="camCapture" class="primary" title="Ключ в текущем виде камеры и моменте демки (в игре: bind mouse4 mvm_cam_key)">
+							+ Ключ из игры
+						</button>
+						<label class="check"><input type="checkbox" id="camEnabled" /> камера включена</label>
+						<label class="check" title="До первого и после последнего ключа камера стоит на месте"
+							><input type="checkbox" id="camHold" /> держать края</label
+						>
+						<label class="check" title="Нарисовать путь в мире через mirv_campath (заменяет его ключи)"
+							><input type="checkbox" id="camDrawPath" /> путь в игре</label
+						>
+						<span class="spacer"></span>
+						<button id="camExport" title="Скачать ключи в JSON">Экспорт</button>
+						<button id="camImport" title="Загрузить ключи из JSON">Импорт</button>
+						<input id="camImportFile" type="file" accept=".json,application/json" hidden />
+						<button id="camClear">Очистить</button>
+					</div>
+					<div class="row">
+						<span class="muted">Выделенные:</span>
+						<select id="camInterp" title="Как идти к следующему ключу">
+							<option value="">интерполяция…</option>
+							<option value="bezier">плавно (bezier)</option>
+							<option value="linear">линейно</option>
+							<option value="hold">стоп (hold)</option>
+						</select>
+						<select id="camTangent" title="Тангенты в graph editor (для видимых каналов)">
+							<option value="">тангенты…</option>
+							<option value="auto">авто</option>
+							<option value="flat">плоские (ease)</option>
+							<option value="linear">линейные</option>
+						</select>
+						<button id="camDelete" title="Удалить выделенные ключи (Delete)">Удалить</button>
+						<button id="camGoto" title="Перейти к первому выделенному ключу">К ключу</button>
+						<span id="camInfo" class="muted small"></span>
+					</div>
+					<div class="cam-grid">
+						<div class="cam-graph">
+							<div class="row channel-toggles" id="camChannels"></div>
+							<div class="graph-wrap"><canvas id="camGraph"></canvas></div>
+							<div class="muted small">
+								Graph editor: ключ — тянуть (вверх/вниз — значение, влево/вправо — время, Shift — только одно), ручки
+								тангентов у выделенного ключа, колесо — масштаб по времени, клик по пустому месту — перейти.
+							</div>
+						</div>
+						<div class="cam-top">
+							<div class="muted small">Вид сверху (X/Y)</div>
+							<canvas id="camTop"></canvas>
+						</div>
+					</div>
+					<div class="table-wrap cam-table-wrap">
+						<table id="camTable" class="skins-table">
+							<thead>
+								<tr>
+									<th>#</th>
+									<th>Тик</th>
+									<th>Время</th>
+									<th>X</th>
+									<th>Y</th>
+									<th>Z</th>
+									<th>Pitch</th>
+									<th>Yaw</th>
+									<th>Roll</th>
+									<th>FOV</th>
+									<th>К след.</th>
+									<th></th>
+								</tr>
+							</thead>
+							<tbody></tbody>
+						</table>
+					</div>
+				</div>
+
 				<div class="tab-body hidden" data-tab-body="world">
 					<h4>Скайбокс</h4>
 					<div class="row">
@@ -190,9 +264,11 @@
 			</div>
 		</section>
 
+		<script src="camera-eval.js"></script>
 		<script src="app.js"></script>
 		<script src="skins.js"></script>
 		<script src="killfeed.js"></script>
 		<script src="world.js"></script>
+		<script src="camera.js"></script>
 	</body>
 </html>

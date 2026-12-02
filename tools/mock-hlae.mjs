@@ -204,6 +204,66 @@ function connect_async(address) {
 	});
 }
 
+// --- Консольные команды скриптов (AdvancedfxConCommand) ---------------------
+const conCommands = new Map();
+globalThis.AdvancedfxConCommand = class {
+	constructor(cb) {
+		this.cb = cb;
+		this.name = null;
+	}
+	register(name) {
+		this.name = name;
+		conCommands.set(name, this);
+	}
+	unregister() {
+		if (this.name && conCommands.get(this.name) === this) conCommands.delete(this.name);
+	}
+};
+
+// --- Математика и campath HLAE (минимально, для отрисовки пути) -------------
+globalThis.AdvancedfxMathVector3 = class {
+	constructor(x, y, z) {
+		Object.assign(this, { x, y, z });
+	}
+};
+globalThis.AdvancedfxMathQEulerAngles = class {
+	constructor(pitch, yaw, roll) {
+		Object.assign(this, { pitch, yaw, roll });
+	}
+};
+globalThis.AdvancedfxMathQREulerAngles = class {
+	static fromQEulerAngles(q) {
+		return q;
+	}
+};
+globalThis.AdvancedfxMathQuaternion = class {
+	static fromQREulerAngles(e) {
+		return { w: 1, x: 0, y: 0, z: 0, euler: e };
+	}
+};
+globalThis.AdvancedfxCampathValue = class {
+	constructor(pos, rot, fov, selected) {
+		Object.assign(this, { pos, rot, fov, selected });
+	}
+};
+const mainCampath = {
+	enabled: true,
+	points: [],
+	add(time, value) {
+		this.points.push({ time, value });
+	},
+	clear() {
+		this.points = [];
+	}
+};
+
+// --- Вид камеры: «свободная камера» пользователя медленно облетает точку -----
+const sim2 = { renderedView: null, overridden: false };
+function userView() {
+	const a = sim.tick / 640;
+	return { x: 500 * Math.cos(a), y: 500 * Math.sin(a), z: 200, rX: 10, rY: ((a * 180) / Math.PI + 180) % 360, rZ: 0, fov: 90 };
+}
+
 function controller(userId) {
 	const p = PLAYERS[userId];
 	if (!p) return null;
@@ -279,7 +339,8 @@ globalThis.mirv = {
 	isPlayingDemo: () => true,
 	isDemoPaused: () => sim.paused,
 	getDemoTick: () => sim.tick,
-	getDemoTime: () => sim.tick / TICKRATE,
+	getDemoTime: () => (sim.tick + Math.min(0.999, sim.acc)) / TICKRATE,
+	getMainCampath: () => mainCampath,
 	getDemoFilePath: () => process.env.MOCK_DEMO || 'replays/mock-match-de_mirage.dem',
 	resolveGamePath: (p) => (path.isAbsolute(p) ? p : `C:\\CS2\\game\\csgo\\${p.replace(/\//g, '\\')}`),
 	getGameDirectory: () => (process.env.MOCK_DEMO ? path.dirname(process.env.MOCK_DEMO) : 'C:\\CS2\\game\\csgo'),
@@ -297,12 +358,30 @@ loadBridge();
 
 // Ввести "r" + Enter — перезагрузить bridge.js (как повторный mirv_script_load в игре).
 process.stdin.setEncoding('utf8');
-process.stdin.on('data', (line) => {
-	if (line.trim() === 'r') {
-		console.log('[mock-hlae] перезагрузка bridge.js');
-		loadBridge();
+// Также: "key" — команда mvm_cam_key, "toggle" — mvm_cam_toggle, "view" — показать текущий вид.
+process.stdin.on('data', (chunk) => {
+	for (const line of chunk.split('\n').map((l) => l.trim()).filter(Boolean)) {
+		if (line === 'r') {
+			console.log('[mock-hlae] перезагрузка bridge.js');
+			loadBridge();
+		} else if (line === 'key' || line === 'toggle') {
+			const c = conCommands.get(line === 'key' ? 'mvm_cam_key' : 'mvm_cam_toggle');
+			if (c) c.cb({ argC: () => 1, argV: () => '' });
+		} else if (line === 'view') {
+			console.log('[mock-hlae] вид:', JSON.stringify(sim2), 'campath точек:', mainCampath.points.length);
+		}
 	}
 });
+
+// Для автотестов: состояние в файл раз в 200 мс (MOCK_STATE_FILE).
+if (process.env.MOCK_STATE_FILE) {
+	setInterval(() => {
+		fs.writeFileSync(
+			process.env.MOCK_STATE_FILE,
+			JSON.stringify({ tick: sim.tick, paused: sim.paused, view: sim2.renderedView, overridden: sim2.overridden, campathPoints: mainCampath.points.length })
+		);
+	}, 200);
+}
 
 console.log(`[mock-hlae] демка: ${demo.events.length} событий, ${demo.lastTick} тиков, скорость ×${SPEED}`);
 
@@ -318,5 +397,14 @@ setInterval(() => {
 		}
 	}
 	events.clientFrameStageNotify.dispatch({ curStage: 0, isBefore: true });
+	// Хук вида: как в HLAE, результат последнего обработчика подменяет камеру.
+	const cv = userView();
+	let result;
+	for (const cb of [...events.cViewRenderSetupView.listeners.values()]) {
+		const r = cb({ curTime: 1000 + sim.tick / TICKRATE, absTime: 0, lastAbsTime: 0, currentView: cv, gameView: cv, lastView: cv, width: 1920, height: 1080 });
+		if (r !== undefined) result = r;
+	}
+	sim2.overridden = result !== undefined;
+	sim2.renderedView = result ? { ...cv, ...result } : cv;
 	events.clientFrameStageNotify.dispatch({ curStage: 12, isBefore: true });
 }, 1000 / TICKRATE);

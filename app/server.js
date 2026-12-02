@@ -168,6 +168,28 @@ function broadcastUi(obj) {
 	}
 }
 
+// Проект (камера и т.п.) хранится рядом с демкой: <демка>.mvm.json
+function projectFile(demoPath) {
+	if (typeof demoPath !== 'string' || !demoPath.toLowerCase().endsWith('.dem')) throw new Error('нужен путь к .dem');
+	const full = path.resolve(demoPath);
+	if (!fs.existsSync(full)) throw new Error('демка не найдена — проект сохраняется рядом с файлом демки');
+	return full + '.mvm.json';
+}
+
+function loadProject(demoPath) {
+	const file = projectFile(demoPath);
+	if (!fs.existsSync(file)) return { file, data: null };
+	return { file, data: JSON.parse(fs.readFileSync(file, 'utf8')) };
+}
+
+function saveProject(demoPath, data) {
+	const file = projectFile(demoPath);
+	const tmp = file + '.tmp';
+	fs.writeFileSync(tmp, JSON.stringify(data, null, '\t'));
+	fs.renameSync(tmp, file);
+	return file;
+}
+
 function sendTo(ws, obj) {
 	if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
 }
@@ -260,6 +282,23 @@ wssUi.on('connection', (ws) => {
 					return;
 				case 'skinsPatch':
 					sendTo(ws, { type: 'skinsPatched', ...(await patchSkins(msg.path, msg.rules, msg.output)) });
+					return;
+				case 'projectLoad': {
+					let res;
+					try {
+						res = loadProject(msg.path);
+					} catch {
+						res = { file: null, data: null }; // демка недоступна серверу — проекта нет
+					}
+					sendTo(ws, { type: 'project', path: msg.path, ...res });
+					return;
+				}
+				case 'projectSave':
+					try {
+						saveProject(msg.path, msg.data);
+					} catch {
+						// демка недоступна серверу — молча пропускаем (ключи остаются в интерфейсе)
+					}
 					return;
 			}
 		} catch (e) {
