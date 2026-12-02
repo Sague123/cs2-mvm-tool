@@ -6,7 +6,9 @@
 //
 // Запуск (сначала сервер: cd app && npm start):
 //   cd app && npm run mock
-// Параметры окружения: MOCK_SPEED=4 — ускорить «демку».
+// Параметры окружения: MOCK_SPEED=4 — ускорить «демку»;
+// MOCK_DEMO=путь/к/файлу.dem — сообщать этот путь как открытую демку
+// (сервер разберёт настоящий файл через demo-tool).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -278,9 +280,9 @@ globalThis.mirv = {
 	isDemoPaused: () => sim.paused,
 	getDemoTick: () => sim.tick,
 	getDemoTime: () => sim.tick / TICKRATE,
-	getDemoFilePath: () => 'replays/mock-match-de_mirage.dem',
-	resolveGamePath: (p) => `C:\\CS2\\game\\csgo\\${p.replace(/\//g, '\\')}`,
-	getGameDirectory: () => 'C:\\CS2\\game\\csgo',
+	getDemoFilePath: () => process.env.MOCK_DEMO || 'replays/mock-match-de_mirage.dem',
+	resolveGamePath: (p) => (path.isAbsolute(p) ? p : `C:\\CS2\\game\\csgo\\${p.replace(/\//g, '\\')}`),
+	getGameDirectory: () => (process.env.MOCK_DEMO ? path.dirname(process.env.MOCK_DEMO) : 'C:\\CS2\\game\\csgo'),
 	getEntityFromIndex: (i) => controller(i - 1)
 };
 

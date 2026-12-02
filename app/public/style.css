@@ -93,7 +93,6 @@ input[type='checkbox'] {
 }
 .demo {
 	color: var(--muted);
-	margin-left: auto;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -210,7 +209,7 @@ input[type='checkbox'] {
 	flex: 1;
 	min-height: 0;
 }
-.events-panel,
+.tabs-panel,
 .console-panel {
 	display: flex;
 	flex-direction: column;
@@ -283,4 +282,136 @@ input[type='checkbox'] {
 .console-input input {
 	flex: 1;
 	font-family: Consolas, 'JetBrains Mono', monospace;
+}
+
+.muted-pill {
+	color: var(--muted);
+	border-color: var(--border);
+}
+.pill.file {
+	color: #79c0ff;
+	border-color: #1f4a7a;
+	background: #0f2136;
+}
+.demo-form {
+	display: flex;
+	gap: 6px;
+	margin-left: auto;
+	flex: 1;
+	max-width: 640px;
+}
+.demo-form input {
+	flex: 1;
+	font-family: Consolas, 'JetBrains Mono', monospace;
+	font-size: 12px;
+}
+.tabs {
+	display: flex;
+	gap: 4px;
+	margin-bottom: 8px;
+	border-bottom: 1px solid var(--border);
+	padding-bottom: 6px;
+}
+.tab {
+	background: transparent;
+	border-color: transparent;
+}
+.tab.active {
+	background: var(--panel-2);
+	border-color: var(--border);
+	color: #fff;
+}
+.tab-body {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	overflow-y: auto;
+}
+.tab-body.hidden {
+	display: none;
+}
+.row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.row input[type='text'] {
+	flex: 1;
+	min-width: 240px;
+}
+.checks {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.small {
+	font-size: 12px;
+}
+h4 {
+	margin: 6px 0 0;
+	font-size: 13px;
+}
+.table-wrap {
+	flex: 1;
+	min-height: 120px;
+	overflow: auto;
+	background: #12151b;
+	border-radius: 8px;
+}
+.skins-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-variant-numeric: tabular-nums;
+}
+.skins-table th {
+	position: sticky;
+	top: 0;
+	background: #1a1e26;
+	text-align: left;
+	font-weight: 600;
+	color: var(--muted);
+	padding: 5px 6px;
+}
+.skins-table td {
+	padding: 3px 6px;
+	border-top: 1px solid #1f242e;
+}
+.skins-table tr.edited td {
+	background: #1d2a1d;
+}
+.skins-table input {
+	padding: 3px 6px;
+	width: 100%;
+}
+.skins-table input.kit {
+	min-width: 200px;
+}
+.skins-table input.num {
+	width: 80px;
+}
+.skins-table .cur {
+	color: var(--muted);
+	font-size: 12px;
+}
+.layers {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+	gap: 6px;
+}
+.layers .layer {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	background: #12151b;
+	padding: 4px 8px;
+	border-radius: 6px;
+}
+code {
+	font-family: Consolas, 'JetBrains Mono', monospace;
+	font-size: 12px;
+	color: #c9d1d9;
 }

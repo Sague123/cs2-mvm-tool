@@ -9,10 +9,14 @@
 	</head>
 	<body>
 		<header class="topbar">
-			<div class="brand">CS2 MVM Tool <span class="ver">v0.1</span></div>
+			<div class="brand">CS2 MVM Tool <span class="ver">v0.2</span></div>
 			<div id="hlaeStatus" class="pill off" title="Статус подключения игры">HLAE: нет связи</div>
 			<div id="appStatus" class="pill off" title="Связь интерфейса с сервером">Сервер: нет связи</div>
-			<div id="demoName" class="demo" title="">Демка не открыта</div>
+			<div id="timelineStatus" class="pill muted-pill" title="Откуда таймлайн">Таймлайн: по ходу</div>
+			<form id="demoForm" class="demo-form">
+				<input id="demoPath" type="text" placeholder="Путь к .dem (например C:\...\replays\match.dem)" spellcheck="false" />
+				<button type="submit" title="Разобрать файл демки целиком: таймлайн и скины">Открыть</button>
+			</form>
 		</header>
 
 		<section class="panel transport">
@@ -72,16 +76,109 @@
 				<canvas id="timeline"></canvas>
 				<div id="tooltip" class="tooltip hidden"></div>
 			</div>
-			<div class="hint">
-				Клик — перейти к моменту · колесо — масштаб · перетаскивание — сдвиг. События собираются, пока демка
-				проигрывается (полный разбор демки — в следующей версии).
-			</div>
+			<div id="timelineHint" class="hint"></div>
 		</section>
 
 		<section class="bottom">
-			<div class="panel events-panel">
-				<div class="panel-title">События <span id="eventCount" class="muted"></span></div>
-				<div id="eventList" class="event-list"></div>
+			<div class="panel tabs-panel">
+				<nav class="tabs">
+					<button class="tab active" data-tab="events">События <span id="eventCount" class="muted"></span></button>
+					<button class="tab" data-tab="skins">Скины</button>
+					<button class="tab" data-tab="killfeed">Киллфид</button>
+					<button class="tab" data-tab="world">Мир</button>
+				</nav>
+				<div class="tab-body" data-tab-body="events">
+					<div id="eventList" class="event-list"></div>
+				</div>
+
+				<div class="tab-body hidden" data-tab-body="skins">
+					<div class="row">
+						<button id="skinsLoad">Прочитать скины демки</button>
+						<span id="skinsInfo" class="muted"></span>
+					</div>
+					<div class="row bulk">
+						<span class="muted">Всем:</span>
+						<select id="bulkWeapon"></select>
+						<input id="bulkKit" list="kitsList" placeholder="скин: название или номер" />
+						<button id="bulkApply">Применить к строкам</button>
+					</div>
+					<div class="table-wrap">
+						<table id="skinsTable" class="skins-table">
+							<thead>
+								<tr>
+									<th>Игрок</th>
+									<th>Оружие</th>
+									<th>Сейчас</th>
+									<th>Новый скин</th>
+									<th>Seed</th>
+									<th>Wear</th>
+									<th>ST</th>
+									<th></th>
+								</tr>
+							</thead>
+							<tbody></tbody>
+						</table>
+					</div>
+					<div class="row">
+						<input id="skinsOutput" type="text" placeholder="Куда сохранить (по умолчанию рядом: имя_skins.dem)" spellcheck="false" />
+						<button id="skinsSave" class="primary">Сохранить демку</button>
+					</div>
+					<div id="skinsResult" class="muted"></div>
+					<datalist id="kitsList"></datalist>
+				</div>
+
+				<div class="tab-body hidden" data-tab-body="killfeed">
+					<div class="row">
+						<label for="kfPlayer" class="muted">Игрок</label>
+						<select id="kfPlayer"><option value="">— все игроки —</option></select>
+					</div>
+					<div class="checks">
+						<label class="check"><input type="checkbox" id="kfDeaths" /> и его смерти</label>
+						<label class="check"><input type="checkbox" id="kfAssists" /> и его ассисты</label>
+						<label class="check"><input type="checkbox" id="kfHighlight" checked /> подсветка (красная рамка)</label>
+						<label class="check"><input type="checkbox" id="kfPersist" checked /> не исчезают</label>
+						<label class="check"><input type="checkbox" id="kfRoundClear" checked /> очищать в начале раунда</label>
+						<label class="check"
+							><input type="checkbox" id="kfPrime" checked /> полный фид при переходе к событию (догонка с начала раунда)</label
+						>
+					</div>
+					<div class="row">
+						<button id="kfApply" class="primary">Применить</button>
+						<button id="kfReset">Как в игре</button>
+					</div>
+					<p class="muted small">
+						Команды <code>mirv_deathmsg</code> отправляются в игру; список — в консоли справа. «Догонка»: при клике по событию
+						демка перематывается к началу раунда и быстро проигрывается до нужного момента, чтобы в киллфиде были все
+						прошлые киллы раунда.
+					</p>
+				</div>
+
+				<div class="tab-body hidden" data-tab-body="world">
+					<h4>Скайбокс</h4>
+					<div class="row">
+						<input id="skyMaterial" type="text" placeholder="материал, например materials/skybox/sky_cs15_daylight01_hdr.vmat" spellcheck="false" />
+						<button id="skyApply">Применить</button>
+						<button id="skyDefault">По умолчанию</button>
+					</div>
+					<div class="row">
+						<label class="muted" for="skyColor">Цвет</label>
+						<input id="skyColor" type="color" value="#ffffff" />
+						<label class="muted" for="skyAlpha">яркость</label>
+						<input id="skyAlpha" type="range" min="0" max="255" value="255" />
+						<button id="skyColorApply">Применить цвет</button>
+						<button id="skyColorDefault">Сброс</button>
+						<label class="check"><input type="checkbox" id="skyClouds" checked /> облака</label>
+					</div>
+					<h4>Вспышки</h4>
+					<div class="row">
+						<label class="muted" for="noflash">Ослабить флешки</label>
+						<input id="noflash" type="range" min="0" max="1" step="0.05" value="0" />
+						<span id="noflashValue" class="muted">0%</span>
+					</div>
+					<h4>Слои сцены <span class="muted small">(экспериментально, __mirv_scene_filter)</span></h4>
+					<div id="sceneLayers" class="layers"></div>
+					<p class="muted small">После смены карты настройки скайбокса нужно применить заново.</p>
+				</div>
 			</div>
 			<div class="panel console-panel">
 				<div class="panel-title">Консоль игры</div>
@@ -94,5 +191,8 @@
 		</section>
 
 		<script src="app.js"></script>
+		<script src="skins.js"></script>
+		<script src="killfeed.js"></script>
+		<script src="world.js"></script>
 	</body>
 </html>

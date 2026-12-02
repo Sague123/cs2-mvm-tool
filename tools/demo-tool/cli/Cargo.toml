@@ -1,11 +1,11 @@
 [package]
-name = "demo-skins"
+name = "demo-tool"
 version = "0.1.0"
 edition = "2021"
-description = "Замена скинов оружия в демках CS2 (патч файла .dem)"
+description = "Инструменты для демок CS2: события, замена скинов"
 
 [[bin]]
-name = "demo-skins"
+name = "demo-tool"
 path = "src/main.rs"
 
 [dependencies]

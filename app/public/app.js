@@ -17,8 +17,14 @@ const app = {
 	state: null,
 	events: [],
 	view: null, // { start, end } в тиках; null = вся демка
-	hoverEvent: null
+	hoverEvent: null,
+	timeline: { source: 'live', path: null, players: [], lastTick: null, tickrate: 64 },
+	demoTool: { available: false },
+	primeEnabled: () => false
 };
+
+// Шина сообщений от сервера: панели (skins.js, killfeed.js, world.js) подписываются на типы.
+const bus = new EventTarget();
 
 const $ = (id) => document.getElementById(id);
 
@@ -64,9 +70,16 @@ function handle(msg) {
 			app.hello = msg.hello;
 			app.state = msg.state;
 			app.events = msg.events || [];
+			if (msg.timeline) app.timeline = msg.timeline;
+			if (msg.demoTool) app.demoTool = msg.demoTool;
+			app.view = null;
 			onEventsChanged(true);
 			renderHello();
 			renderState();
+			renderTimelineStatus();
+			break;
+		case 'timelineLoading':
+			renderTimelineStatus(msg.path);
 			break;
 		case 'hlae':
 			setHlae(msg.connected);
@@ -93,13 +106,18 @@ function handle(msg) {
 		case 'pong':
 			log(`pong (${Date.now() - msg.t} мс)`, 'out');
 			break;
+		case 'primed':
+			log(msg.ok ? `Догонка завершена на тике ${msg.tick}` : 'Догонка прервана по таймауту', msg.ok ? 'out' : 'err');
+			break;
 	}
+	bus.dispatchEvent(new CustomEvent(msg.type, { detail: msg }));
 }
 
 // ---------------------------------------------------------------------------
 // Время
 // ---------------------------------------------------------------------------
 function tickRate() {
+	if (app.timeline && app.timeline.source === 'file' && app.timeline.tickrate) return app.timeline.tickrate;
 	const s = app.state;
 	if (s && s.tick > 0 && s.time > 0) {
 		const r = s.tick / s.time;
@@ -135,11 +153,41 @@ function setHlae(on) {
 	setPill($('hlaeStatus'), on, on ? 'HLAE: подключён' : 'HLAE: нет связи');
 }
 
+let autoDemoPath = '';
 function renderHello() {
-	const p = app.hello && app.hello.demoPath;
-	const name = p ? p.split(/[\\/]/).pop() : 'Демка не открыта';
-	$('demoName').textContent = name;
-	$('demoName').title = (app.hello && (app.hello.demoPathResolved || p)) || '';
+	const input = $('demoPath');
+	const p = (app.timeline && app.timeline.path) || (app.hello && (app.hello.demoPathResolved || app.hello.demoPath)) || '';
+	// Подставляем путь, только если пользователь не вписал свой.
+	if (p && (input.value === '' || input.value === autoDemoPath)) {
+		input.value = p;
+		autoDemoPath = p;
+	}
+}
+
+function currentDemoPath() {
+	return $('demoPath').value.trim();
+}
+
+function renderTimelineStatus(loadingPath) {
+	const el = $('timelineStatus');
+	el.classList.remove('file', 'on', 'off');
+	if (loadingPath) {
+		el.textContent = 'Таймлайн: разбор демки…';
+		return;
+	}
+	if (app.timeline.source === 'file') {
+		el.classList.add('file');
+		el.textContent = `Таймлайн: весь файл${app.timeline.map ? ' · ' + app.timeline.map : ''}`;
+		el.title = app.timeline.path || '';
+		$('timelineHint').textContent = 'Клик — перейти к моменту · колесо — масштаб · перетаскивание — сдвиг.';
+	} else {
+		$('timelineHint').textContent =
+			'Клик — перейти к моменту · колесо — масштаб · перетаскивание — сдвиг. События собираются по ходу проигрывания — «Открыть» разберёт файл целиком.';
+		el.textContent = 'Таймлайн: по ходу';
+		el.title = app.demoTool.available
+			? 'События собираются по мере проигрывания. Нажмите «Открыть», чтобы разобрать файл целиком.'
+			: 'demo-tool не собран — доступен только сбор событий по ходу проигрывания.';
+	}
 }
 
 function renderState() {
@@ -164,14 +212,24 @@ function sortedEvents() {
 }
 
 // Номер раунда для каждого события: считаем round_start после последнего begin_new_match.
+// Раунды до begin_new_match — разминка (метка W).
 function annotateRounds(list) {
 	let round = 0;
+	let matchStarted = !list.some((e) => e.name === 'begin_new_match');
 	for (const e of list) {
-		if (e.name === 'begin_new_match') round = 0;
-		if (e.name === 'round_start') round++;
-		e._round = round;
+		if (e.name === 'begin_new_match') {
+			round = 0;
+			matchStarted = true;
+		}
+		if (e.name === 'round_start' && matchStarted) round++;
+		e._round = matchStarted ? round : 'W';
 	}
 	return list;
+}
+
+function roundLabel(r) {
+	if (r === 'W') return 'W';
+	return r ? `R${r}` : '';
 }
 
 function filters() {
@@ -203,7 +261,7 @@ function passes(e, f) {
 }
 
 function playerNames() {
-	const names = new Set();
+	const names = new Set((app.timeline.players || []).map((p) => p.name).filter(Boolean));
 	for (const e of app.events) {
 		if (e.name !== 'player_death' || !e.data) continue;
 		for (const k of ['attacker_info', 'victim_info']) {
@@ -249,7 +307,7 @@ function describe(e) {
 	const d = e.data || {};
 	switch (e.name) {
 		case 'round_start':
-			return `Начало раунда ${e._round}`;
+			return e._round === 'W' ? 'Разминка' : `Начало раунда ${e._round}`;
 		case 'round_end': {
 			const w = d.winner === TEAM_T ? 'T' : d.winner === TEAM_CT ? 'CT' : '?';
 			return `Конец раунда — победа ${w}`;
@@ -288,7 +346,7 @@ function renderEventList() {
 	for (const e of list) {
 		const row = el('div', 'ev');
 		row.dataset.tick = e.tick;
-		row.append(el('span', 'r', e._round ? `R${e._round}` : ''));
+		row.append(el('span', 'r', roundLabel(e._round)));
 		row.append(el('span', 'tm', fmtTime(tickToTime(e.tick))));
 		row.append(el('span', 'tk', String(e.tick)));
 		const main = el('span', 'main');
@@ -328,6 +386,7 @@ const PAD_R = 12;
 
 function fullRange() {
 	let max = 64 * 60;
+	if (app.timeline.source === 'file' && app.timeline.lastTick) max = Math.max(max, app.timeline.lastTick);
 	if (app.state && app.state.tick) max = Math.max(max, app.state.tick);
 	for (const e of app.events) if (e.tick > max) max = e.tick;
 	return { start: 0, end: Math.ceil(max * 1.03) };
@@ -432,7 +491,7 @@ function draw() {
 			// подписи раундов не должны налезать друг на друга
 			if (x - lastLabelX >= 26) {
 				ctx.fillStyle = '#9aa3b5';
-				ctx.fillText(`R${e._round}`, x + 3, LANES.rounds);
+				ctx.fillText(roundLabel(e._round), x + 3, LANES.rounds);
 				lastLabelX = x;
 			}
 			app.drawn.push({ x, y: LANES.rounds, e });
@@ -516,7 +575,7 @@ function tooltipText(e) {
 		const tags = killTags(d)
 			.map((t) => t[0])
 			.join(', ');
-		return `R${e._round} ${fmtTime(tickToTime(e.tick))} · ${(d.attacker_info && d.attacker_info.name) || 'мир'} [${d.weapon}] → ${(d.victim_info && d.victim_info.name) || '?'}${tags ? ' · ' + tags : ''}`;
+		return `${roundLabel(e._round)} ${fmtTime(tickToTime(e.tick))} · ${(d.attacker_info && d.attacker_info.name) || 'мир'} [${d.weapon}] → ${(d.victim_info && d.victim_info.name) || '?'}${tags ? ' · ' + tags : ''}`;
 	}
 	return `${fmtTime(tickToTime(e.tick))} · ${describe(e)}`;
 }
@@ -597,9 +656,29 @@ function seek(tick) {
 	if (send({ type: 'seek', tick })) log(`→ тик ${tick}`, 'out');
 }
 
+function roundStartBefore(tick) {
+	let best = null;
+	for (const e of app.events) {
+		if (e.name === 'round_start' && e.tick <= tick && (best === null || e.tick > best)) best = e.tick;
+	}
+	return best;
+}
+
 function seekWithPreroll(tick) {
 	const pre = Math.max(0, Number($('preroll').value) || 0);
-	seek(tick - pre * tickRate());
+	const target = Math.max(0, Math.round(tick - pre * tickRate()));
+	// «Догонка» для киллфида: от начала раунда быстро до нужного момента.
+	if (app.primeEnabled()) {
+		const rs = roundStartBefore(target);
+		if (rs !== null && rs < target) {
+			const speed = Number($('speed').value) || 1;
+			if (send({ type: 'seekPrimed', fromTick: rs, toTick: target, speed, pause: true })) {
+				log(`→ тик ${target} (догонка с начала раунда, тик ${rs})`, 'out');
+			}
+			return;
+		}
+	}
+	seek(target);
 }
 
 for (const b of document.querySelectorAll('[data-skip]')) {
@@ -617,6 +696,22 @@ $('btnFit').addEventListener('click', () => {
 	drawTimeline();
 });
 $('btnClear').addEventListener('click', () => send({ type: 'clearEvents' }));
+$('demoForm').addEventListener('submit', (ev) => {
+	ev.preventDefault();
+	const p = currentDemoPath();
+	if (!p) return;
+	autoDemoPath = '';
+	if (send({ type: 'loadDemo', path: p })) log(`Разбор демки: ${p}`, 'out');
+});
+
+// Вкладки
+for (const t of document.querySelectorAll('.tab')) {
+	t.addEventListener('click', () => {
+		for (const x of document.querySelectorAll('.tab')) x.classList.toggle('active', x === t);
+		for (const b of document.querySelectorAll('.tab-body')) b.classList.toggle('hidden', b.dataset.tabBody !== t.dataset.tab);
+		bus.dispatchEvent(new CustomEvent('tabShown', { detail: t.dataset.tab }));
+	});
+}
 for (const id of ['playerFilter', 'fDeaths', 'fKills', 'fRounds', 'fBomb', 'fHs']) {
 	$(id).addEventListener('change', () => onEventsChanged(true));
 }

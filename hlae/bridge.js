@@ -11,7 +11,7 @@
 
 {
 	const ID = 'cs2-mvm-tool/bridge';
-	const BRIDGE_VERSION = '0.1.0';
+	const BRIDGE_VERSION = '0.2.0';
 	// 127.0.0.1, а не localhost: на Windows localhost может резолвиться в ::1.
 	const WS_ADDRESS = 'ws://127.0.0.1:31337/mirv?hlae=1';
 
@@ -36,6 +36,17 @@
 	]);
 
 	const UINT16_MAX = 0xffff;
+
+	// Настройки от приложения
+	const config = {
+		clearDeathmsgOnRoundStart: false
+	};
+
+	// «Догонка»: быстро проиграть от начала раунда до нужного тика, чтобы киллфид
+	// успел набрать все строки, затем вернуть скорость (и поставить паузу).
+	const PRIME_SPEED = 8;
+	const PRIME_TIMEOUT_MS = 30000;
+	let prime = null; // { from, to, speed, pause, phase: 'seeking'|'running', startedAt }
 
 	// ---------------------------------------------------------------------
 	// WebSocket-соединение.
@@ -275,6 +286,27 @@
 			case 'hello':
 				sendHello();
 				break;
+			case 'config':
+				if (typeof msg.clearDeathmsgOnRoundStart === 'boolean')
+					config.clearDeathmsgOnRoundStart = msg.clearDeathmsgOnRoundStart;
+				break;
+			case 'seekPrimed': {
+				const from = Math.max(0, Math.floor(Number(msg.fromTick) || 0));
+				const to = Math.max(from, Math.floor(Number(msg.toTick) || 0));
+				prime = {
+					from,
+					to,
+					speed: Math.min(16, Math.max(0.01, Number(msg.speed) || 1)),
+					pause: msg.pause !== false,
+					phase: 'seeking',
+					startedAt: nowMs()
+				};
+				exec('mirv_deathmsg clear');
+				exec('mirv_skip tick to ' + from);
+				exec('demo_resume');
+				exec('demo_timescale ' + PRIME_SPEED);
+				break;
+			}
 			default:
 				conn.send({ type: 'error', message: 'unknown type: ' + msg.type });
 		}
@@ -305,6 +337,30 @@
 			lastState = state;
 			lastStateSent = t;
 		}
+	}
+
+	function finishPrime(ok) {
+		if (!prime) return;
+		exec('demo_timescale ' + prime.speed);
+		if (prime.pause) exec('demo_pause');
+		conn.send({ type: 'primed', ok, tick: safe(() => mirv.getDemoTick(), null) });
+		prime = null;
+	}
+
+	function updatePrime() {
+		if (!prime) return;
+		const tick = safe(() => mirv.getDemoTick(), null);
+		if (nowMs() - prime.startedAt > PRIME_TIMEOUT_MS) {
+			finishPrime(false);
+			return;
+		}
+		if (tick === null) return;
+		// Сначала дожидаемся, что перемотка к началу раунда применилась.
+		if (prime.phase === 'seeking') {
+			if (tick <= prime.to && Math.abs(tick - prime.from) < 256) prime.phase = 'running';
+			return;
+		}
+		if (tick >= prime.to) finishPrime(true);
 	}
 
 	mirv.events.clientFrameStageNotify.off(ID);
@@ -338,6 +394,7 @@
 						mirv.warning('[cs2-mvm-tool] Ошибка обработки сообщения: ' + err + '\n');
 					}
 				}
+				updatePrime();
 				maybeSendState();
 				conn.flush();
 			}
@@ -354,6 +411,7 @@
 
 	mirv.events.gameEvent.on(ID, (e) => {
 		if (globalThis[globalKey] !== bridge) return;
+		if (e.name === 'round_start' && config.clearDeathmsgOnRoundStart) exec('mirv_deathmsg clear');
 		if (!conn.isConnected() || !FORWARDED_EVENTS.has(e.name)) return;
 
 		const data = parseEventData(e.data);
