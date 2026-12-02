@@ -13,7 +13,11 @@
 //   mvm_cam_key     — поставить ключ камеры в текущем виде и моменте демки
 //   mvm_cam_toggle  — включить / выключить камеру из приложения
 
-{
+if (typeof mirv === 'undefined' || !mirv.events || !mirv.events.cViewRenderSetupView) {
+	// Старый HLAE: без mirv.events мост работать не может.
+	if (typeof mirv !== 'undefined')
+		mirv.warning('[cs2-mvm-tool] Нужен HLAE 2.191.0 или новее (нет mirv.events). Обновите HLAE.\n');
+} else {
 	const ID = 'cs2-mvm-tool/bridge';
 	const BRIDGE_VERSION = '0.4.0';
 	// 127.0.0.1, а не localhost: на Windows localhost может резолвиться в ::1.
