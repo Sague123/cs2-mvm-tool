@@ -25,9 +25,10 @@ body {
 	color: var(--text);
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
-	padding: 8px;
+	gap: 6px;
+	padding: 6px;
 	height: 100vh;
+	overflow: hidden;
 }
 
 button,
@@ -177,7 +178,8 @@ input[type='checkbox'] {
 }
 #timeline {
 	width: 100%;
-	height: 190px;
+	height: 100%;
+	min-height: 180px;
 	display: block;
 	background: #12151b;
 	border-radius: 8px;
@@ -432,15 +434,17 @@ code {
 }
 #camGraph {
 	width: 100%;
-	height: 220px;
+	height: 100%;
+	min-height: 160px;
 	display: block;
 	background: #12151b;
 	border-radius: 8px;
 	cursor: crosshair;
 }
 #camTop {
-	width: 240px;
-	height: 220px;
+	width: 100%;
+	height: 100%;
+	min-height: 160px;
 	display: block;
 	background: #12151b;
 	border-radius: 8px;
@@ -486,4 +490,265 @@ code {
 .tag.mk {
 	background: #3a2f12;
 	color: #e3b341;
+}
+
+/* ---------------- Модульные панели (dockview) ---------------- */
+.dock {
+	flex: 1;
+	min-height: 0;
+	border-radius: 8px;
+	overflow: hidden;
+}
+.mvm-dock {
+	--dv-background-color: var(--bg);
+	--dv-group-view-background-color: var(--panel);
+	--dv-tabs-and-actions-container-background-color: #12151b;
+	--dv-activegroup-visiblepanel-tab-background-color: var(--panel);
+	--dv-activegroup-hiddenpanel-tab-background-color: #12151b;
+	--dv-inactivegroup-visiblepanel-tab-background-color: #1a1e26;
+	--dv-inactivegroup-hiddenpanel-tab-background-color: #12151b;
+	--dv-activegroup-visiblepanel-tab-color: #fff;
+	--dv-activegroup-hiddenpanel-tab-color: var(--muted);
+	--dv-inactivegroup-visiblepanel-tab-color: #c9d1d9;
+	--dv-inactivegroup-hiddenpanel-tab-color: var(--muted);
+	--dv-separator-border: var(--border);
+	--dv-paneview-header-border-color: var(--border);
+	--dv-tab-divider-color: transparent;
+	--dv-drag-over-background-color: #ff5a3633;
+	--dv-drag-over-border-color: var(--accent);
+	font-family: inherit;
+	font-size: 13px;
+}
+.pwrap {
+	height: 100%;
+	overflow: auto;
+}
+.pbody {
+	box-sizing: border-box;
+	min-height: 100%;
+	padding: 8px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.pbody[data-panel='timeline'] {
+	height: 100%;
+	overflow: hidden;
+}
+.pbody .transport {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	flex-wrap: wrap;
+}
+.pbody .timeline-panel {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.pbody .timeline-panel .timeline-wrap {
+	flex: 1;
+	min-height: 180px;
+}
+.graph-body,
+.top-body,
+.console-body {
+	height: 100%;
+}
+.graph-body .graph-wrap,
+.top-body canvas {
+	flex: 1;
+	min-height: 0;
+}
+.graph-body .graph-wrap canvas {
+	height: 100%;
+}
+.console-body .log {
+	flex: 1;
+}
+.event-list {
+	min-height: 0;
+	flex: 1;
+}
+.pbody[data-panel='events'] {
+	height: 100%;
+}
+.layout-controls,
+.desktop-controls {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.desktop-controls.hidden {
+	display: none;
+}
+.desktop-controls input[type='range'] {
+	width: 80px;
+}
+.menu-wrap {
+	position: relative;
+}
+.menu {
+	position: absolute;
+	right: 0;
+	top: calc(100% + 4px);
+	z-index: 1000;
+	background: var(--panel-2);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	padding: 8px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 200px;
+	box-shadow: 0 8px 24px #0008;
+}
+.menu.hidden {
+	display: none;
+}
+.popout-body {
+	margin: 0;
+	background: var(--bg);
+	color: var(--text);
+	font-family: 'Segoe UI', Inter, system-ui, sans-serif;
+	font-size: 13px;
+}
+.grid-fields {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+	gap: 6px 10px;
+	align-items: center;
+}
+.grid-fields.wide {
+	grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+}
+.grid-fields label {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--muted);
+}
+.grid-fields input[type='number'] {
+	width: 100%;
+}
+.grid-fields input[type='range'] {
+	flex: 1;
+}
+.checks.two {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+}
+.check.big {
+	font-weight: 600;
+}
+.points {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.points .point {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	background: #12151b;
+	border-radius: 6px;
+	padding: 4px 8px;
+}
+.points .point .name {
+	flex: 1;
+}
+/* Секвенсор */
+.pbody[data-panel='sequencer'] {
+	height: 100%;
+}
+.seq-wrap {
+	flex: 1;
+	min-height: 0;
+	display: grid;
+	grid-template-columns: 300px 1fr;
+	overflow: auto;
+	background: #12151b;
+	border-radius: 8px;
+	align-items: start;
+}
+.seq-head {
+	position: sticky;
+	left: 0;
+	z-index: 1;
+	background: #151921;
+	border-right: 1px solid var(--border);
+}
+.seq-row {
+	height: 24px;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 0 6px;
+	border-bottom: 1px solid #1a1e26;
+	box-sizing: border-box;
+	white-space: nowrap;
+}
+.seq-row.group {
+	background: #1a1e26;
+	font-weight: 600;
+	cursor: pointer;
+}
+.seq-row.ruler {
+	color: var(--muted);
+	font-size: 11px;
+}
+.seq-row .name {
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.seq-row.child .name {
+	padding-left: 14px;
+}
+.seq-row input[type='number'] {
+	width: 84px;
+	padding: 1px 4px;
+	font-size: 12px;
+}
+.seq-row button {
+	padding: 0 6px;
+	line-height: 18px;
+	font-size: 12px;
+}
+.seq-row .swatch {
+	width: 8px;
+	height: 8px;
+	border-radius: 2px;
+	flex: none;
+}
+.seq-lanes canvas {
+	display: block;
+	width: 100%;
+}
+
+/* Десктоп: компактный режим — шапка в одну строку, лишнее скрыто */
+.desktop-controls button.active {
+	background: var(--accent, #3b82f6);
+	color: #fff;
+}
+body.compact-mode .topbar .brand,
+body.compact-mode #timelineStatus,
+body.compact-mode #demoForm,
+body.compact-mode #onboarding {
+	display: none;
+}
+body.compact-mode .topbar {
+	padding-top: 2px;
+	padding-bottom: 2px;
+}
+body.compact-mode #gotoForm,
+body.compact-mode .transport .field:has(#preroll),
+body.compact-mode .timeline-panel .filters {
+	display: none;
+}
+body.compact-mode .transport {
+	padding-top: 4px;
+	padding-bottom: 4px;
 }

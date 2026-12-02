@@ -182,7 +182,80 @@
 		return v;
 	}
 
+	// ---------------------------------------------------------------------
+	// Одномерные дорожки (эффекты): ключи { t, v, interp }
+	// ---------------------------------------------------------------------
+	function prepareTrack(keys) {
+		var ks = sortKeys(
+			(keys || []).filter(function (k) {
+				return k && typeof k.t === 'number' && typeof k.v === 'number';
+			})
+		);
+		return { keys: ks, slopes: { v: slopes(ks, 'v') }, arc: null };
+	}
+
+	function evalTrack(p, t, def) {
+		if (!p || p.keys.length === 0) return def;
+		return baseEval(p, 'v', t);
+	}
+
+	// Фаза шейка = интеграл частоты по времени (в оборотах). Таблица по тикам, чтобы при
+	// перемотке и повторной записи шум был тем же самым, а смена частоты не давала скачков.
+	var PHASE_STEP = 4; // тиков
+
+	function buildPhaseTable(freqTrack, defFreq, tickrate, endTick) {
+		var n = Math.max(2, Math.ceil(endTick / PHASE_STEP) + 1);
+		var table = new Array(n);
+		var acc = 0;
+		table[0] = 0;
+		for (var i = 1; i < n; i++) {
+			var tMid = (i - 0.5) * PHASE_STEP;
+			acc += (evalTrack(freqTrack, tMid, defFreq) * PHASE_STEP) / tickrate;
+			table[i] = acc;
+		}
+		return { table: table, defFreq: defFreq, freqTrack: freqTrack, tickrate: tickrate };
+	}
+
+	function phaseAt(pt, tTicks) {
+		if (tTicks <= 0) return (tTicks / pt.tickrate) * evalTrack(pt.freqTrack, 0, pt.defFreq);
+		var f = tTicks / PHASE_STEP;
+		var i = Math.floor(f);
+		var last = pt.table.length - 1;
+		if (i >= last) {
+			var tail = ((tTicks - last * PHASE_STEP) / pt.tickrate) * evalTrack(pt.freqTrack, tTicks, pt.defFreq);
+			return pt.table[last] + tail;
+		}
+		return pt.table[i] + (pt.table[i + 1] - pt.table[i]) * (f - i);
+	}
+
+	// Плавный шум «ручной камеры»: сумма синусов с некратными частотами, своя для каждого канала.
+	var SHAKE = {
+		x: [1.0, 0.13, 2.31, 1.7, 4.73, 0.4],
+		y: [0.93, 2.9, 2.07, 0.25, 5.11, 3.3],
+		z: [1.11, 1.3, 2.53, 4.1, 3.97, 2.2],
+		pitch: [1.07, 0.7, 2.19, 5.2, 4.41, 1.9],
+		yaw: [0.97, 3.6, 1.89, 2.4, 4.97, 0.8],
+		roll: [0.89, 4.4, 2.41, 1.1, 3.83, 5.9]
+	};
+	var SHAKE_SCALE = { x: 1, y: 1, z: 0.7, pitch: 0.35, yaw: 0.35, roll: 0.2 };
+
+	function shakeOffsets(phase, amp) {
+		var out = {};
+		var TAU = Math.PI * 2;
+		for (var c in SHAKE) {
+			var q = SHAKE[c];
+			var n = 0.5 * Math.sin(TAU * q[0] * phase + q[1]) + 0.3 * Math.sin(TAU * q[2] * phase + q[3]) + 0.2 * Math.sin(TAU * q[4] * phase + q[5]);
+			out[c] = n * amp * SHAKE_SCALE[c];
+		}
+		return out;
+	}
+
 	root.CameraEval = {
+		prepareTrack: prepareTrack,
+		evalTrack: evalTrack,
+		buildPhaseTable: buildPhaseTable,
+		phaseAt: phaseAt,
+		shakeOffsets: shakeOffsets,
 		CHANNELS: CHANNELS,
 		prepare: prepare,
 		evaluatePrepared: evaluatePrepared,

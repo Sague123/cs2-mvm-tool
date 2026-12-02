@@ -5,28 +5,54 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<title>CS2 MVM Tool</title>
 		<link rel="icon" href="data:," />
+		<script src="vendor/dockview-core.min.js"></script>
 		<link rel="stylesheet" href="style.css" />
 	</head>
 	<body>
 		<header class="topbar">
-			<div class="brand">CS2 MVM Tool <span class="ver">v0.4</span></div>
+			<div class="brand">CS2 MVM Tool <span class="ver">v0.5</span></div>
 			<div id="hlaeStatus" class="pill off" title="Статус подключения игры">HLAE: нет связи</div>
 			<div id="appStatus" class="pill off" title="Связь интерфейса с сервером">Сервер: нет связи</div>
 			<div id="timelineStatus" class="pill muted-pill" title="Откуда таймлайн">Таймлайн: по ходу</div>
 			<form id="demoForm" class="demo-form">
-				<input id="demoPath" type="text" placeholder="Путь к .dem (например C:\...\replays\match.dem)" spellcheck="false" />
+				<input id="demoPath" type="text" placeholder="Путь к .dem (например C:\\...\\replays\\match.dem)" spellcheck="false" />
 				<button type="submit" title="Разобрать файл демки целиком: таймлайн и скины">Открыть</button>
 			</form>
+			<div class="layout-controls">
+				<select id="workspace" title="Рабочее пространство (раскладка панелей)">
+					<option value="standard">Стандарт</option>
+					<option value="camera">Камера</option>
+					<option value="compact">Компакт (поверх игры)</option>
+					<option value="custom" hidden>Своя</option>
+				</select>
+				<div class="menu-wrap">
+					<button id="panelsBtn" title="Открыть / закрыть панели">Панели ▾</button>
+					<div id="panelsMenu" class="menu hidden"></div>
+				</div>
+				<button id="layoutReset" title="Вернуть раскладку выбранного пространства">↺</button>
+			</div>
+			<div id="desktopControls" class="desktop-controls hidden">
+				<label class="check" title="Окно поверх игры (Ctrl+Shift+O)"><input type="checkbox" id="dkTop" /> поверх игры</label>
+				<input id="dkOpacity" type="range" min="0.3" max="1" step="0.05" value="1" title="Прозрачность окна" />
+				<button id="dkCompact" title="Компактный режим: маленькое окно внизу экрана с таймлайном (Ctrl+Shift+C)">▭</button>
+				<button id="dkSolo" title="Оставить только вынесенные панели (главное окно скрыть; Ctrl+Shift+M — показать всё)">⧉</button>
+				<button id="dkHide" title="Скрыть все окна (Ctrl+Shift+M — показать)">—</button>
+			</div>
 		</header>
 
-		<section id="onboarding" class="panel onboarding hidden">
+<section id="onboarding" class="panel onboarding hidden">
 			<b>Игра не подключена.</b> Запустите CS2 через HLAE, откройте демку и выполните в консоли игры:
 			<code id="loadCmd"></code>
 			<button id="copyLoadCmd">Копировать</button>
 			<span class="muted small">Ключ камеры биндом: <code>bind mouse4 mvm_cam_key</code></span>
 		</section>
 
-		<section class="panel transport">
+		<div id="dock" class="dock dockview-theme-dark"></div>
+
+		<!-- Содержимое панелей: при запуске переносится в панели dockview -->
+		<div id="panelSources" hidden>
+			<div data-panel="timeline" data-title="Таймлайн" class="pbody">
+				<div class="transport">
 			<div class="clock">
 				<div id="tickLabel" class="tick">—</div>
 				<div id="timeLabel" class="time">—</div>
@@ -60,9 +86,8 @@
 				<label for="preroll">Пред-ролл, с</label>
 				<input id="preroll" type="number" min="0" max="30" step="0.5" value="3" />
 			</div>
-		</section>
-
-		<section class="panel timeline-panel">
+		</div>
+				<div class="timeline-panel">
 			<div class="filters">
 				<div class="field">
 					<label for="playerFilter">Игрок</label>
@@ -84,85 +109,25 @@
 				<div id="tooltip" class="tooltip hidden"></div>
 			</div>
 			<div id="timelineHint" class="hint"></div>
-		</section>
-
-		<section class="bottom">
-			<div class="panel tabs-panel">
-				<nav class="tabs">
-					<button class="tab active" data-tab="events">События <span id="eventCount" class="muted"></span></button>
-					<button class="tab" data-tab="skins">Скины</button>
-					<button class="tab" data-tab="killfeed">Киллфид</button>
-					<button class="tab" data-tab="segments">Сегменты <span id="segCount" class="muted"></span></button>
-					<button class="tab" data-tab="camera">Камера <span id="camCount" class="muted"></span></button>
-					<button class="tab" data-tab="world">Мир</button>
-				</nav>
-				<div class="tab-body" data-tab-body="events">
+		</div>
+			</div>
+			<div data-panel="sequencer" data-title="Секвенсор" class="pbody">
+					<div class="row seq-toolbar">
+						<button id="seqKeyAll" class="primary" title="Ключ камеры из игры (K)">◆ Камера из игры</button>
+						<button id="seqDelete" title="Удалить выделенные ключи (Delete)">Удалить</button>
+						<span class="muted small">Клик по дорожке — перейти, ◆ — ключ на курсоре, поле — значение на курсоре, колесо — масштаб (общий с таймлайном).</span>
+					</div>
+					<div class="seq-wrap" id="seqWrap">
+						<div class="seq-head" id="seqHead"></div>
+						<div class="seq-lanes"><canvas id="seqCanvas"></canvas></div>
+					</div>
+</div>
+			<div data-panel="events" data-title="События" data-badge="eventCount" class="pbody">
+				<span id="eventCount" hidden></span>
 					<div id="eventList" class="event-list"></div>
 				</div>
-
-				<div class="tab-body hidden" data-tab-body="skins">
-					<div class="row">
-						<button id="skinsLoad">Прочитать скины демки</button>
-						<span id="skinsInfo" class="muted"></span>
-					</div>
-					<div class="row bulk">
-						<span class="muted">Всем:</span>
-						<select id="bulkWeapon"></select>
-						<input id="bulkKit" list="kitsList" placeholder="скин: название или номер" />
-						<button id="bulkApply">Применить к строкам</button>
-					</div>
-					<div class="table-wrap">
-						<table id="skinsTable" class="skins-table">
-							<thead>
-								<tr>
-									<th>Игрок</th>
-									<th>Оружие</th>
-									<th>Сейчас</th>
-									<th>Новый скин</th>
-									<th>Seed</th>
-									<th>Wear</th>
-									<th>ST</th>
-									<th></th>
-								</tr>
-							</thead>
-							<tbody></tbody>
-						</table>
-					</div>
-					<div class="row">
-						<input id="skinsOutput" type="text" placeholder="Куда сохранить (по умолчанию рядом: имя_skins.dem)" spellcheck="false" />
-						<button id="skinsSave" class="primary">Сохранить демку</button>
-					</div>
-					<div id="skinsResult" class="muted"></div>
-					<datalist id="kitsList"></datalist>
-				</div>
-
-				<div class="tab-body hidden" data-tab-body="killfeed">
-					<div class="row">
-						<label for="kfPlayer" class="muted">Игрок</label>
-						<select id="kfPlayer"><option value="">— все игроки —</option></select>
-					</div>
-					<div class="checks">
-						<label class="check"><input type="checkbox" id="kfDeaths" /> и его смерти</label>
-						<label class="check"><input type="checkbox" id="kfAssists" /> и его ассисты</label>
-						<label class="check"><input type="checkbox" id="kfHighlight" checked /> подсветка (красная рамка)</label>
-						<label class="check"><input type="checkbox" id="kfPersist" checked /> не исчезают</label>
-						<label class="check"><input type="checkbox" id="kfRoundClear" checked /> очищать в начале раунда</label>
-						<label class="check"
-							><input type="checkbox" id="kfPrime" checked /> полный фид при переходе к событию (догонка с начала раунда)</label
-						>
-					</div>
-					<div class="row">
-						<button id="kfApply" class="primary">Применить</button>
-						<button id="kfReset">Как в игре</button>
-					</div>
-					<p class="muted small">
-						Команды <code>mirv_deathmsg</code> отправляются в игру; список — в консоли справа. «Догонка»: при клике по событию
-						демка перематывается к началу раунда и быстро проигрывается до нужного момента, чтобы в киллфиде были все
-						прошлые киллы раунда.
-					</p>
-				</div>
-
-				<div class="tab-body hidden" data-tab-body="segments">
+			<div data-panel="segments" data-title="Сегменты" data-badge="segCount" class="pbody">
+				<span id="segCount" hidden></span>
 					<div class="row">
 						<button id="segIn" title="Начало нового сегмента = текущий тик (I)">Начало [I]</button>
 						<button id="segOut" title="Конец = текущий тик и добавить сегмент (O)">Конец [O]</button>
@@ -237,8 +202,68 @@
 						<span id="recStatus" class="muted"></span>
 					</div>
 				</div>
-
-				<div class="tab-body hidden" data-tab-body="camera">
+			<div data-panel="skins" data-title="Скины" class="pbody">
+					<div class="row">
+						<button id="skinsLoad">Прочитать скины демки</button>
+						<span id="skinsInfo" class="muted"></span>
+					</div>
+					<div class="row bulk">
+						<span class="muted">Всем:</span>
+						<select id="bulkWeapon"></select>
+						<input id="bulkKit" list="kitsList" placeholder="скин: название или номер" />
+						<button id="bulkApply">Применить к строкам</button>
+					</div>
+					<div class="table-wrap">
+						<table id="skinsTable" class="skins-table">
+							<thead>
+								<tr>
+									<th>Игрок</th>
+									<th>Оружие</th>
+									<th>Сейчас</th>
+									<th>Новый скин</th>
+									<th>Seed</th>
+									<th>Wear</th>
+									<th>ST</th>
+									<th></th>
+								</tr>
+							</thead>
+							<tbody></tbody>
+						</table>
+					</div>
+					<div class="row">
+						<input id="skinsOutput" type="text" placeholder="Куда сохранить (по умолчанию рядом: имя_skins.dem)" spellcheck="false" />
+						<button id="skinsSave" class="primary">Сохранить демку</button>
+					</div>
+					<div id="skinsResult" class="muted"></div>
+					<datalist id="kitsList"></datalist>
+				</div>
+			<div data-panel="killfeed" data-title="Киллфид" class="pbody">
+					<div class="row">
+						<label for="kfPlayer" class="muted">Игрок</label>
+						<select id="kfPlayer"><option value="">— все игроки —</option></select>
+					</div>
+					<div class="checks">
+						<label class="check"><input type="checkbox" id="kfDeaths" /> и его смерти</label>
+						<label class="check"><input type="checkbox" id="kfAssists" /> и его ассисты</label>
+						<label class="check"><input type="checkbox" id="kfHighlight" checked /> подсветка (красная рамка)</label>
+						<label class="check"><input type="checkbox" id="kfPersist" checked /> не исчезают</label>
+						<label class="check"><input type="checkbox" id="kfRoundClear" checked /> очищать в начале раунда</label>
+						<label class="check"
+							><input type="checkbox" id="kfPrime" checked /> полный фид при переходе к событию (догонка с начала раунда)</label
+						>
+					</div>
+					<div class="row">
+						<button id="kfApply" class="primary">Применить</button>
+						<button id="kfReset">Как в игре</button>
+					</div>
+					<p class="muted small">
+						Команды <code>mirv_deathmsg</code> отправляются в игру; список — в консоли справа. «Догонка»: при клике по событию
+						демка перематывается к началу раунда и быстро проигрывается до нужного момента, чтобы в киллфиде были все
+						прошлые киллы раунда.
+					</p>
+				</div>
+			<div data-panel="camera" data-title="Камера" data-badge="camCount" class="pbody">
+				<span id="camCount" hidden></span>
 					<div class="row">
 						<button id="camCapture" class="primary" title="Ключ в текущем виде камеры и моменте демки (в игре: bind mouse4 mvm_cam_key)">
 							+ Ключ из игры
@@ -291,22 +316,6 @@
 						<label class="muted" for="camLookSmooth">инерция</label>
 						<input id="camLookSmooth" type="range" min="0" max="0.9" step="0.05" value="0.2" />
 					</div>
-					<div class="cam-grid">
-						<div class="cam-graph">
-							<div class="row channel-toggles" id="camChannels"></div>
-							<div class="graph-wrap"><canvas id="camGraph"></canvas></div>
-							<div class="muted small">
-								Graph editor: ключ — тянуть (вверх/вниз — значение, влево/вправо — время, Shift — только одно), ручки
-								тангентов у выделенного ключа, Shift/Ctrl + рамка — выделение, колесо — масштаб, двойной клик —
-								показать всё, клик по пустому месту — перейти. Ctrl+C / Ctrl+V — копировать ключи / вставить на курсор,
-								Ctrl+Z — отмена.
-							</div>
-						</div>
-						<div class="cam-top">
-							<div class="muted small">Вид сверху (X/Y), цвет — скорость <span id="camSpeedInfo"></span></div>
-							<canvas id="camTop"></canvas>
-						</div>
-					</div>
 					<div class="table-wrap cam-table-wrap">
 						<table id="camTable" class="skins-table">
 							<thead>
@@ -329,9 +338,87 @@
 						</table>
 					</div>
 				</div>
-
-				<div class="tab-body hidden" data-tab-body="world">
-					<h4>Скайбокс</h4>
+			<div data-panel="graph" data-title="Graph editor" class="pbody graph-body">
+							<div class="row channel-toggles" id="camChannels"></div>
+							<div class="graph-wrap"><canvas id="camGraph"></canvas></div>
+							<div class="muted small">
+								Graph editor: ключ — тянуть (вверх/вниз — значение, влево/вправо — время, Shift — только одно), ручки
+								тангентов у выделенного ключа, Shift/Ctrl + рамка — выделение, колесо — масштаб, двойной клик —
+								показать всё, клик по пустому месту — перейти. Ctrl+C / Ctrl+V — копировать ключи / вставить на курсор,
+								Ctrl+Z — отмена.
+							</div>
+						</div>
+			<div data-panel="topview" data-title="Вид сверху" class="pbody top-body">
+							<div class="muted small">Вид сверху (X/Y), цвет — скорость <span id="camSpeedInfo"></span></div>
+							<canvas id="camTop"></canvas>
+						</div>
+			<div data-panel="freecam" data-title="Свободная камера" class="pbody">
+					<div class="row">
+						<label class="check big"><input type="checkbox" id="fcEnabled" /> Свободная камера (mirv_input camera)</label>
+						<button id="fcKey" class="primary" title="Ключ камеры в текущем виде (K)">+ Ключ</button>
+						<span class="muted small">Клавиши полёта — как в HLAE (WASD, мышь, …), окно игры должно быть в фокусе.</span>
+					</div>
+					<h4>Сейчас <span class="muted small">(можно поправить и применить)</span></h4>
+					<div class="grid-fields" id="fcView">
+						<label>X <input type="number" step="1" data-fc="x" /></label>
+						<label>Y <input type="number" step="1" data-fc="y" /></label>
+						<label>Z <input type="number" step="1" data-fc="z" /></label>
+						<label>Pitch <input type="number" step="0.1" data-fc="pitch" /></label>
+						<label>Yaw <input type="number" step="0.1" data-fc="yaw" /></label>
+						<label>Roll <input type="number" step="0.1" data-fc="roll" /></label>
+						<label>FOV <input type="number" step="0.5" data-fc="fov" /></label>
+						<button id="fcApply" title="mirv_input position / angles / fov">Применить</button>
+					</div>
+					<h4>Полёт</h4>
+					<div class="grid-fields wide">
+						<label>Скорость полёта, ед./с <input id="fcSpeed" type="range" min="10" max="2000" step="10" value="320" /><span id="fcSpeedV" class="muted">320</span></label>
+						<label>Шаг ускорения (stepFactor) <input id="fcStep" type="range" min="1" max="8" step="0.5" value="2" /><span id="fcStepV" class="muted">2</span></label>
+						<label>Мышь (msens) <input id="fcMsens" type="range" min="0.1" max="5" step="0.1" value="1" /><span id="fcMsensV" class="muted">1</span></label>
+						<label>Поворот клавишами, °/с <input id="fcRot" type="range" min="10" max="360" step="5" value="90" /><span id="fcRotV" class="muted">90</span></label>
+						<label>FOV клавишами, °/с <input id="fcFovSpeed" type="range" min="1" max="90" step="1" value="30" /><span id="fcFovSpeedV" class="muted">30</span></label>
+						<label class="check"><input type="checkbox" id="fcLocal" /> поворот в локальных осях</label>
+					</div>
+					<h4>Сглаживание</h4>
+					<div class="grid-fields wide">
+						<label class="check"><input type="checkbox" id="fcSmooth" checked /> включено</label>
+						<label>Позиция, с <input id="fcSmoothVec" type="range" min="0" max="2" step="0.05" value="0.3" /><span id="fcSmoothVecV" class="muted">0.3</span></label>
+						<label>Углы, с <input id="fcSmoothAng" type="range" min="0" max="2" step="0.05" value="0.2" /><span id="fcSmoothAngV" class="muted">0.2</span></label>
+						<label>FOV, с <input id="fcSmoothFov" type="range" min="0" max="2" step="0.05" value="0.2" /><span id="fcSmoothFovV" class="muted">0.2</span></label>
+					</div>
+					<h4>Точки <span class="muted small">(сохранённые виды — в проекте)</span></h4>
+					<div class="row">
+						<input id="fcPointName" type="text" placeholder="название точки" />
+						<button id="fcPointSave">Сохранить текущий вид</button>
+					</div>
+					<div id="fcPoints" class="points"></div>
+</div>
+			<div data-panel="visual" data-title="Визуал" class="pbody">
+					<h4>Свет и тени <span class="muted small">(читы в демке: «Разблокировать»)</span></h4>
+					<div class="row">
+						<select id="lightPreset">
+							<option value="">пресет…</option>
+							<option value="default">как в игре</option>
+							<option value="noshadows">без теней</option>
+							<option value="nosun">без солнца</option>
+							<option value="flat">плоский свет (без прямого)</option>
+							<option value="ambient">только отражённый</option>
+						</select>
+						<button id="lightUnlock">Разблокировать читы</button>
+					</div>
+					<div class="checks two">
+						<label class="check"><input type="checkbox" data-light="r_shadows" checked /> тени (r_shadows)</label>
+						<label class="check"><input type="checkbox" data-light="r_rendersun" checked /> солнце (r_rendersun)</label>
+						<label class="check"><input type="checkbox" data-light="r_directlighting" checked /> прямой свет</label>
+						<label class="check"><input type="checkbox" data-light="r_indirectlighting" checked /> отражённый свет</label>
+						<label class="check"><input type="checkbox" data-light="r_csgo_enable_high_precision_lighting" /> точное освещение</label>
+					</div>
+					<div class="row">
+						<input id="cvarFind" type="text" placeholder="найти cvar, например shadow" />
+						<button id="cvarFindBtn" title="find — результат в консоли игры">Найти в игре</button>
+						<input id="cvarSet" type="text" placeholder="своя команда, например r_shadows 0" />
+						<button id="cvarSetBtn">Выполнить</button>
+					</div>
+<h4>Скайбокс</h4>
 					<div class="row">
 						<input id="skyMaterial" type="text" placeholder="материал, например materials/skybox/sky_cs15_daylight01_hdr.vmat" spellcheck="false" />
 						<button id="skyApply">Применить</button>
@@ -346,7 +433,42 @@
 						<button id="skyColorDefault">Сброс</button>
 						<label class="check"><input type="checkbox" id="skyClouds" checked /> облака</label>
 					</div>
-					<h4>HUD</h4>
+					<h4>Слои сцены <span class="muted small">(экспериментально, __mirv_scene_filter)</span></h4>
+					<div id="sceneLayers" class="layers"></div>
+					<p class="muted small">Скрытые объекты продолжают отбрасывать тени (так устроен фильтр HLAE) — можно спрятать игрока, оставив тень. После смены карты скайбокс нужно применить заново.</p>
+				
+					<h4>ReShade <span class="muted small">(аддон ReShade_advancedfx)</span></h4>
+					<div class="row">
+						<label class="check"><input type="checkbox" id="rsEnabled" /> включить (mirv_reshade enabled)</label>
+						<label class="check"><input type="checkbox" id="rsSmoke" /> глубина дыма (depthCompositeSmoke)</label>
+						<label class="check"><input type="checkbox" id="rsFullResSmoke" /> дым в полном разрешении</label>
+					</div>
+					<p class="muted small">
+						Шейдеры для мувиков — в папке репозитория <code>reshade/</code> (MVM_Look.fx: виньетка, хроматическая
+						аберрация, зерно, резкость). С буфером глубины работают DOF, MXAO, туман — фокус DOF ставьте автофокусом
+						шейдера по точке на экране (из скрипта параметры ReShade не меняются).
+					</p>
+					<h4>Потоки для композа <span class="muted small">(mirv_streams — пишутся вместе с сегментами)</span></h4>
+					<div class="row" id="streamButtons">
+						<button data-stream="depth">+ глубина</button>
+						<button data-stream="playersMatte">+ маска игроков</button>
+						<button data-stream="weaponsMatte">+ маска оружия</button>
+						<button data-stream="viewModelMatte">+ маска рук</button>
+						<button data-stream="world">+ только мир</button>
+						<button data-stream="hudBlack">+ HUD на чёрном</button>
+						<button id="streamsPrint">Список (в консоли игры)</button>
+					</div>
+					<h4>Эффекты камеры <span class="muted small">(ключи — в «Секвенсоре»)</span></h4>
+					<div class="grid-fields wide">
+						<label class="check"><input type="checkbox" id="fxShake" checked /> шейк (ручная камера)</label>
+						<label>сила <input id="fxShakeAmp" type="range" min="0" max="10" step="0.1" value="0" /><span id="fxShakeAmpV" class="muted">0</span></label>
+						<label>частота, Гц <input id="fxShakeFreq" type="range" min="0.1" max="12" step="0.1" value="1.5" /><span id="fxShakeFreqV" class="muted">1.5</span></label>
+						<label class="check" title="Шейк и dolly zoom и без нашей камеры — поверх свободной камеры / POV"><input type="checkbox" id="fxOnGame" /> поверх любой камеры</label>
+						<label class="check"><input type="checkbox" id="fxSpeed" checked /> скорость демки по дорожке (slow-mo)</label>
+						<label class="check" title="Нужен «Смотреть на» в камере: FOV меняется так, что цель остаётся того же размера"><input type="checkbox" id="fxDolly" /> dolly zoom по цели look-at</label>
+					</div>
+</div>
+			<div data-panel="hud" data-title="HUD" class="pbody"><h4>HUD</h4>
 					<div class="row">
 						<label class="check"><input type="checkbox" data-cvar="cl_draw_only_deathnotices" data-on="1" data-off="0" /> только киллфид</label>
 						<label class="check"><input type="checkbox" data-cvar="cl_drawhud" data-on="0" data-off="1" /> скрыть весь HUD</label>
@@ -360,20 +482,15 @@
 						<input id="noflash" type="range" min="0" max="1" step="0.05" value="0" />
 						<span id="noflashValue" class="muted">0%</span>
 					</div>
-					<h4>Слои сцены <span class="muted small">(экспериментально, __mirv_scene_filter)</span></h4>
-					<div id="sceneLayers" class="layers"></div>
-					<p class="muted small">После смены карты настройки скайбокса нужно применить заново.</p>
-				</div>
-			</div>
-			<div class="panel console-panel">
-				<div class="panel-title">Консоль игры</div>
+					</div>
+			<div data-panel="console" data-title="Консоль" class="pbody console-body">
+				
 				<div id="log" class="log"></div>
 				<form id="consoleForm" class="console-input">
 					<input id="consoleCmd" type="text" placeholder="например: mirv_deathmsg help" autocomplete="off" />
 					<button type="submit">Отправить</button>
-				</form>
-			</div>
-		</section>
+				</form></div>
+		</div>
 
 		<script src="camera-eval.js"></script>
 		<script src="app.js"></script>
@@ -382,5 +499,10 @@
 		<script src="world.js"></script>
 		<script src="camera.js"></script>
 		<script src="segments.js"></script>
+		<script src="sequencer.js"></script>
+		<script src="freecam.js"></script>
+		<script src="visual.js"></script>
+		<script src="layout.js"></script>
+		<script src="desktop.js"></script>
 	</body>
 </html>
