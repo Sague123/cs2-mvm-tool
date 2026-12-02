@@ -29,5 +29,31 @@ keys = [k(0, 0, 0, { tan: { x: { mode: 'user', in: 0, out: 5 } } }), k(10, 10, 0
 const r = C.prepare(keys);
 assert(Math.abs(C.slopes(r.keys, 'x')[0].out - 5) < 1e-9, 'user тангент');
 assert(C.unwrapAngle(350, 10) === -10 && C.unwrapAngle(-170, 170) === 190, 'unwrap');
+// без перелёта при неравномерных ключах: x не выходит за соседние ключи
+{
+	const kk = [k(0, 0, 0), k(30, 100, 0), k(200, 120, 0), k(230, 400, 0)];
+	const pp = C.prepare(kk);
+	let bad = 0;
+	for (let i = 0; i < kk.length - 1; i++)
+		for (let t = kk[i].t; t <= kk[i + 1].t; t += 0.5) {
+			const v = C.evaluatePrepared(pp, t).x;
+			if (v < Math.min(kk[i].x, kk[i + 1].x) - 1e-6 || v > Math.max(kk[i].x, kk[i + 1].x) + 1e-6) bad++;
+		}
+	assert(bad === 0, 'позиция без перелёта между ключами');
+}
+// равномерная скорость: скорость по пути почти постоянна, концы совпадают с ключами
+keys = [k(0, 0, 0), k(30, 100, 0), k(200, 120, 0), k(230, 400, 0)];
+const cs = C.prepare(keys, { constantSpeed: true });
+const speeds = [];
+for (let t = 0; t < 230; t += 1) speeds.push(Math.abs(C.evaluatePrepared(cs, t + 1).x - C.evaluatePrepared(cs, t).x));
+const avg = speeds.reduce((a, b) => a + b, 0) / speeds.length;
+const dev = Math.max(...speeds.map((v) => Math.abs(v - avg))) / avg;
+assert(dev < 0.05, 'равномерная скорость, отклонение ' + (dev * 100).toFixed(1) + '%');
+assert(Math.abs(C.evaluatePrepared(cs, 0).x) < 1e-9 && Math.abs(C.evaluatePrepared(cs, 230).x - 400) < 1e-9, 'концы пути');
+const plain = C.prepare(keys);
+const sp2 = [];
+for (let t = 0; t < 230; t += 1) sp2.push(Math.abs(C.evaluatePrepared(plain, t + 1).x - C.evaluatePrepared(plain, t).x));
+assert(Math.max(...sp2) / Math.min(...sp2.filter((v) => v > 0)) > 3, 'без режима скорость неравномерная (контроль)');
+
 console.log(ok ? 'camera-eval: все проверки пройдены' : 'есть ошибки');
 process.exit(ok ? 0 : 1);

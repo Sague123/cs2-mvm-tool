@@ -17,6 +17,7 @@
 		nextId: 1,
 		visible: new Set(['x', 'y', 'z']),
 		lookAt: null, // { steamId, name, part, offsetZ, smooth }
+		constantSpeed: false,
 		graphView: null, // { start, end } в тиках; null = авто
 	};
 	app.camera = cam;
@@ -42,7 +43,7 @@
 	}
 
 	function prepared() {
-		return CE.prepare(cam.keys);
+		return CE.prepare(cam.keys, { constantSpeed: cam.constantSpeed });
 	}
 
 	let syncTimer = null;
@@ -66,7 +67,15 @@
 		app.ws &&
 			app.ws.readyState === WebSocket.OPEN &&
 			app.ws.send(
-				JSON.stringify({ type: 'camera', cmd: 'set', keys: plainKeys(), enabled: cam.enabled, holdEnds: cam.holdEnds, lookAt: cam.lookAt })
+				JSON.stringify({
+					type: 'camera',
+					cmd: 'set',
+					keys: plainKeys(),
+					enabled: cam.enabled,
+					holdEnds: cam.holdEnds,
+					lookAt: cam.lookAt,
+					constantSpeed: cam.constantSpeed
+				})
 			);
 	}
 
@@ -127,12 +136,14 @@
 	// Проект (сохранение — app.js)
 	// ---------------------------------------------------------------------
 	app.projectParts.camera = {
-		get: () => ({ keys: plainKeys(), holdEnds: cam.holdEnds, lookAt: cam.lookAt }),
+		get: () => ({ keys: plainKeys(), holdEnds: cam.holdEnds, lookAt: cam.lookAt, constantSpeed: cam.constantSpeed }),
 		set: (data) => {
 			loadKeys((data && data.keys) || []);
 			cam.holdEnds = !!(data && data.holdEnds);
 			$('camHold').checked = cam.holdEnds;
 			cam.lookAt = (data && data.lookAt) || null;
+			cam.constantSpeed = !!(data && data.constantSpeed);
+			$('camConstSpeed').checked = cam.constantSpeed;
 			renderLookAt();
 			cam.changed({ noSave: true });
 		}
@@ -218,6 +229,10 @@
 	});
 	$('camHold').addEventListener('change', () => {
 		cam.holdEnds = $('camHold').checked;
+		cam.changed();
+	});
+	$('camConstSpeed').addEventListener('change', () => {
+		cam.constantSpeed = $('camConstSpeed').checked;
 		cam.changed();
 	});
 	$('camDrawPath').addEventListener('change', () => {
@@ -847,7 +862,10 @@
 		}
 		tctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 		tctx.clearRect(0, 0, w, h);
-		if (cam.keys.length === 0) return;
+		if (cam.keys.length === 0) {
+			$('camSpeedInfo').textContent = '';
+			return;
+		}
 		const p = prepared();
 		const kr = CE.range(cam.keys);
 		const pts = [];
@@ -869,12 +887,26 @@
 		const s = Math.min(w, h) / span;
 		const X = (x) => w / 2 + (x - cx) * s;
 		const Y = (y) => h / 2 - (y - cy) * s; // в Source ось Y направлена «вверх» на карте
-		tctx.strokeStyle = '#5aa0e0';
-		tctx.lineWidth = 1.5;
-		tctx.beginPath();
-		pts.forEach((q, i) => (i ? tctx.lineTo(X(q.x), Y(q.y)) : tctx.moveTo(X(q.x), Y(q.y))));
-		tctx.stroke();
+		// Скорость (ед./с) между соседними точками — цвет от синего (медленно) к красному (быстро).
+		const dtSec = (kr.end - kr.start) / n / 64;
+		const speeds = [];
+		for (let i = 1; i < pts.length; i++) {
+			const a = pts[i - 1];
+			const b = pts[i];
+			speeds.push(dtSec > 0 ? Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) / dtSec : 0);
+		}
+		const vmax = Math.max(1, ...speeds);
+		tctx.lineWidth = 2;
+		for (let i = 1; i < pts.length; i++) {
+			const f = speeds[i - 1] / vmax;
+			tctx.strokeStyle = `hsl(${Math.round(210 - 210 * f)}, 75%, 58%)`;
+			tctx.beginPath();
+			tctx.moveTo(X(pts[i - 1].x), Y(pts[i - 1].y));
+			tctx.lineTo(X(pts[i].x), Y(pts[i].y));
+			tctx.stroke();
+		}
 		tctx.lineWidth = 1;
+		$('camSpeedInfo').textContent = `(макс. ${Math.round(vmax)} ед./с)`;
 		for (const k of p.keys) {
 			tctx.fillStyle = cam.selected.has(k.id) ? '#fff' : '#9aa3b5';
 			tctx.beginPath();

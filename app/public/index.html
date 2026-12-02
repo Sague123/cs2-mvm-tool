@@ -247,6 +247,9 @@
 						<label class="check" title="До первого и после последнего ключа камера стоит на месте"
 							><input type="checkbox" id="camHold" /> держать края</label
 						>
+						<label class="check" title="Позиция движется с постоянной скоростью по всему пути (углы и FOV — по ключам)"
+							><input type="checkbox" id="camConstSpeed" /> равномерная скорость</label
+						>
 						<label class="check" title="Нарисовать путь в мире через mirv_campath (заменяет его ключи)"
 							><input type="checkbox" id="camDrawPath" /> путь в игре</label
 						>
@@ -300,7 +303,7 @@
 							</div>
 						</div>
 						<div class="cam-top">
-							<div class="muted small">Вид сверху (X/Y)</div>
+							<div class="muted small">Вид сверху (X/Y), цвет — скорость <span id="camSpeedInfo"></span></div>
 							<canvas id="camTop"></canvas>
 						</div>
 					</div>

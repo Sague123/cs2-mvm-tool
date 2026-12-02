@@ -302,14 +302,13 @@
 					};
 				} else {
 					// auto: на краях — плавный старт/остановка (наклон 0);
-					// внутри — Catmull-Rom; для углов и FOV — без перелёта (монотонно).
+					// внутри — Catmull-Rom без перелёта (монотонный, как Smart Auto в UE):
+					// камера не проскакивает мимо ключа, даже если ключи стоят неравномерно.
 					var m = 0;
 					if (dPrev !== null && dNext !== null) {
 						m = (ks[i + 1][ch] - ks[i - 1][ch]) / Math.max(1e-6, ks[i + 1].t - ks[i - 1].t);
-						if (!POSITION[ch]) {
-							if (sign(dPrev) !== sign(dNext) || dPrev === 0 || dNext === 0) m = 0;
-							else m = sign(m) * Math.min(Math.abs(m), 3 * Math.abs(dPrev), 3 * Math.abs(dNext));
-						}
+						if (sign(dPrev) !== sign(dNext) || dPrev === 0 || dNext === 0) m = 0;
+						else m = sign(m) * Math.min(Math.abs(m), 3 * Math.abs(dPrev), 3 * Math.abs(dNext));
 					}
 					res[i] = { in: m, out: m };
 				}
@@ -317,11 +316,52 @@
 			return res;
 		}
 
-		function prepare(keys) {
+		// opts.constantSpeed — равномерная скорость по пути: позиция (X/Y/Z) перепараметризуется
+		// по длине траектории, углы и FOV остаются по времени ключей.
+		function prepare(keys, opts) {
 			var ks = sortKeys(keys || []);
 			var sl = {};
 			for (var c = 0; c < CHANNELS.length; c++) sl[CHANNELS[c]] = slopes(ks, CHANNELS[c]);
-			return { keys: ks, slopes: sl };
+			var p = { keys: ks, slopes: sl, arc: null };
+			if (opts && opts.constantSpeed && ks.length >= 2 && ks[ks.length - 1].t > ks[0].t) p.arc = buildArc(p);
+			return p;
+		}
+
+		// Таблица длины пути: T[i] — время, L[i] — пройденный путь к этому времени.
+		function buildArc(p) {
+			var t0 = p.keys[0].t;
+			var t1 = p.keys[p.keys.length - 1].t;
+			var n = Math.max(200, Math.min(4000, Math.ceil((t1 - t0) * 2)));
+			var T = new Array(n + 1);
+			var L = new Array(n + 1);
+			var prev = null;
+			var len = 0;
+			for (var i = 0; i <= n; i++) {
+				var t = t0 + ((t1 - t0) * i) / n;
+				var q = [baseEval(p, 'x', t), baseEval(p, 'y', t), baseEval(p, 'z', t)];
+				if (prev) len += Math.sqrt((q[0] - prev[0]) * (q[0] - prev[0]) + (q[1] - prev[1]) * (q[1] - prev[1]) + (q[2] - prev[2]) * (q[2] - prev[2]));
+				T[i] = t;
+				L[i] = len;
+				prev = q;
+			}
+			return { t0: t0, t1: t1, T: T, L: L, total: len };
+		}
+
+		// Время на исходной кривой, где пройдена та же доля пути, что и доля времени t.
+		function arcTime(arc, t) {
+			if (arc.total <= 1e-6) return t;
+			var s = ((t - arc.t0) / (arc.t1 - arc.t0)) * arc.total;
+			var L = arc.L;
+			var lo = 0;
+			var hi = L.length - 1;
+			while (lo < hi - 1) {
+				var mid = (lo + hi) >> 1;
+				if (L[mid] <= s) lo = mid;
+				else hi = mid;
+			}
+			var span = L[hi] - L[lo];
+			var f = span > 1e-9 ? (s - L[lo]) / span : 0;
+			return arc.T[lo] + (arc.T[hi] - arc.T[lo]) * f;
 		}
 
 		// Индекс ключа i такой, что keys[i].t <= t < keys[i+1].t
@@ -337,6 +377,11 @@
 		}
 
 		function evalChannelPrepared(p, ch, t) {
+			if (p.arc && POSITION[ch] && t > p.arc.t0 && t < p.arc.t1) return baseEval(p, ch, arcTime(p.arc, t));
+			return baseEval(p, ch, t);
+		}
+
+		function baseEval(p, ch, t) {
 			var ks = p.keys;
 			var n = ks.length;
 			if (n === 0) return null;
@@ -389,8 +434,8 @@
 			prepare: prepare,
 			evaluatePrepared: evaluatePrepared,
 			evalChannelPrepared: evalChannelPrepared,
-			evaluate: function (keys, t) {
-				return evaluatePrepared(prepare(keys), t);
+			evaluate: function (keys, t, opts) {
+				return evaluatePrepared(prepare(keys, opts), t);
 			},
 			slopes: slopes,
 			range: range,
@@ -406,7 +451,9 @@
 		holdEnds: false, // держать первый/последний ключ за пределами пути
 		prepared: null,
 		range: null,
-		lookAt: null // { steamId, part: 'eyes'|'body', offsetZ, smooth (0..1) }
+		lookAt: null, // { steamId, part: 'eyes'|'body', offsetZ, smooth (0..1) }
+		constantSpeed: false,
+		keys: []
 	};
 
 	// Look-at: камера смотрит на игрока (позиция — из ключей, углы pitch/yaw — на цель).
@@ -467,13 +514,14 @@
 	let timeOffset = null; // curTime - demoTime, секунды (для mirv_campath)
 
 	function cameraSet(msg) {
+		if (typeof msg.constantSpeed === 'boolean') camera.constantSpeed = msg.constantSpeed;
 		if (Array.isArray(msg.keys)) {
-			const keys = msg.keys.filter(
+			camera.keys = msg.keys.filter(
 				(k) => k && typeof k.t === 'number' && CameraEval.CHANNELS.every((c) => typeof k[c] === 'number')
 			);
-			camera.prepared = CameraEval.prepare(keys);
-			camera.range = CameraEval.range(keys);
 		}
+		camera.prepared = CameraEval.prepare(camera.keys, { constantSpeed: camera.constantSpeed });
+		camera.range = CameraEval.range(camera.keys);
 		if (typeof msg.enabled === 'boolean') {
 			if (render) render.cameraBefore = msg.enabled;
 			else camera.enabled = msg.enabled;
