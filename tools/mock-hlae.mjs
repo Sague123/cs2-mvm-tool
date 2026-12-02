@@ -1,0 +1,320 @@
+// Эмулятор HLAE для разработки без CS2.
+//
+// Создаёт поддельный глобальный объект `mirv` (тот же API, что в HLAE для CS2),
+// симулирует проигрывание демки с раундами и киллами и запускает настоящий
+// hlae/bridge.js. Так можно проверить мост, сервер и интерфейс без игры.
+//
+// Запуск (сначала сервер: cd app && npm start):
+//   cd app && npm run mock
+// Параметры окружения: MOCK_SPEED=4 — ускорить «демку».
+
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const require = createRequire(path.join(ROOT, 'app', 'package.json'));
+const WebSocket = require('ws');
+
+const TICKRATE = 64;
+const SPEED = Number(process.env.MOCK_SPEED) || 1;
+const STRICT_DELAY_MS = 2; // имитация асинхронности HLAE
+
+// ---------------------------------------------------------------------------
+// Симулированная демка
+// ---------------------------------------------------------------------------
+const PLAYERS = [
+	['s1mple', 2],
+	['b1t', 2],
+	['jL', 2],
+	['iM', 2],
+	['Aleksib', 2],
+	['ZywOo', 3],
+	['apEX', 3],
+	['ropz', 3],
+	['flameZ', 3],
+	['mezii', 3]
+].map(([name, team], i) => ({ userId: i, name, team, steamId: 76561198000000000n + BigInt(i * 7919) }));
+
+const WEAPONS = ['ak47', 'm4a1_silencer', 'awp', 'deagle', 'usp_silencer', 'glock', 'galilar', 'famas', 'mp9', 'hegrenade'];
+
+let seed = 1337;
+function rnd() {
+	seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+	return seed / 0x7fffffff;
+}
+const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
+
+function teamOf(p, round) {
+	// смена сторон после 12-го раунда
+	return round > 12 ? (p.team === 2 ? 3 : 2) : p.team;
+}
+
+function buildDemo() {
+	const events = [];
+	let tick = 200;
+	events.push({ tick, name: 'begin_new_match', data: {} });
+	for (let round = 1; round <= 24; round++) {
+		tick += 64;
+		events.push({ tick, name: 'round_start', data: { timelimit: 115, fraglimit: 0, objective: 'BOMB TARGET' } });
+		tick += 15 * TICKRATE;
+		events.push({ tick, name: 'round_freeze_end', data: {} });
+		const alive = new Set(PLAYERS.map((p) => p.userId));
+		const kills = 4 + Math.floor(rnd() * 5);
+		let t = tick;
+		let planted = false;
+		for (let k = 0; k < kills; k++) {
+			t += Math.floor((3 + rnd() * 12) * TICKRATE);
+			const aliveArr = [...alive];
+			const attacker = PLAYERS[pick(aliveArr)];
+			const enemies = aliveArr.filter((id) => teamOf(PLAYERS[id], round) !== teamOf(attacker, round));
+			if (enemies.length === 0) break;
+			const victim = PLAYERS[pick(enemies)];
+			alive.delete(victim.userId);
+			const weapon = pick(WEAPONS);
+			events.push({
+				tick: t,
+				name: 'player_death',
+				data: {
+					userid: victim.userId,
+					attacker: attacker.userId,
+					assister: rnd() < 0.3 ? pick(aliveArr) : 65535,
+					assistedflash: false,
+					weapon,
+					headshot: weapon !== 'hegrenade' && rnd() < 0.45,
+					penetrated: rnd() < 0.1 ? 1 : 0,
+					noscope: weapon === 'awp' && rnd() < 0.2,
+					thrusmoke: rnd() < 0.08,
+					attackerblind: false,
+					attackerinair: rnd() < 0.05
+				}
+			});
+			if (!planted && k === 2 && rnd() < 0.6) {
+				planted = true;
+				t += 5 * TICKRATE;
+				events.push({ tick: t, name: 'bomb_planted', data: { site: 1 } });
+			}
+		}
+		t += 6 * TICKRATE;
+		if (planted) events.push({ tick: t, name: rnd() < 0.5 ? 'bomb_exploded' : 'bomb_defused', data: {} });
+		const winner = rnd() < 0.5 ? 2 : 3;
+		t += 64;
+		events.push({ tick: t, name: 'round_end', data: { winner, reason: 1, message: '' } });
+		tick = t + 7 * TICKRATE;
+		events.push({ tick, name: 'round_officially_ended', data: {} });
+	}
+	return { events, lastTick: tick + 5 * TICKRATE };
+}
+
+const demo = buildDemo();
+const sim = { tick: 0, paused: false, timescale: 1, acc: 0, currentRound: 0 };
+
+// ---------------------------------------------------------------------------
+// Поддельный mirv
+// ---------------------------------------------------------------------------
+class EventSource {
+	constructor() {
+		this.listeners = new Map();
+	}
+	on(name, cb) {
+		const old = this.listeners.get(name);
+		this.listeners.set(name, cb);
+		return old;
+	}
+	off(name) {
+		const old = this.listeners.get(name);
+		this.listeners.delete(name);
+		return old;
+	}
+	dispatch(e) {
+		for (const cb of [...this.listeners.values()]) cb(e);
+	}
+}
+
+const events = {
+	clientFrameStageNotify: new EventSource(),
+	gameEvent: new EventSource(),
+	cViewRenderSetupView: new EventSource()
+};
+
+// Строгая эмуляция: как в HLAE, новая асинхронная операция во время незавершённой -> ошибка.
+function strictOps(label) {
+	let pending = false;
+	return async (fn) => {
+		if (pending) throw new Error(`${label}: asynchronous ordering voided`);
+		pending = true;
+		try {
+			await new Promise((r) => setTimeout(r, STRICT_DELAY_MS));
+			return await fn();
+		} finally {
+			pending = false;
+		}
+	};
+}
+
+function connect_async(address) {
+	return new Promise((resolve, reject) => {
+		const ws = new WebSocket(address);
+		const queue = [];
+		const waiters = [];
+		let closed = false;
+		ws.on('message', (data) => {
+			const s = data.toString();
+			if (waiters.length) waiters.shift()(s);
+			else queue.push(s);
+		});
+		ws.on('close', () => {
+			closed = true;
+			while (waiters.length) waiters.shift()(null);
+		});
+		ws.on('error', (e) => reject(e));
+		ws.on('open', () => {
+			const inOps = strictOps('WsIn');
+			const outOps = strictOps('WsOut');
+			const outbox = [];
+			resolve({
+				in: {
+					next: () =>
+						inOps(
+							() =>
+								new Promise((r) => {
+									if (queue.length) r(queue.shift());
+									else if (closed) r(null);
+									else waiters.push(r);
+								})
+						),
+					drop: () => {}
+				},
+				out: {
+					feed: (msg) => outOps(() => outbox.push(msg)),
+					flush: () =>
+						outOps(() => {
+							while (outbox.length) ws.send(outbox.shift());
+						}),
+					send: (msg) => outOps(() => ws.send(msg)),
+					close: () => outOps(() => ws.close()),
+					drop: () => {}
+				}
+			});
+		});
+	});
+}
+
+function controller(userId) {
+	const p = PLAYERS[userId];
+	if (!p) return null;
+	return {
+		isPlayerController: () => true,
+		getSanitizedPlayerName: () => p.name,
+		getPlayerName: () => p.name,
+		getSteamId: () => p.steamId,
+		getTeam: () => teamOf(p, sim.currentRound)
+	};
+}
+
+function fireEventsBetween(fromTick, toTick) {
+	for (const e of demo.events) {
+		if (e.tick > fromTick && e.tick <= toTick) {
+			// как в игре: во время события текущий тик демки = тик события
+			sim.tick = e.tick;
+			if (e.name === 'round_start') sim.currentRound++;
+			if (e.name === 'begin_new_match') sim.currentRound = 0;
+			events.gameEvent.dispatch({ id: 0, name: e.name, data: JSON.stringify(e.data) });
+		}
+	}
+}
+
+function roundAt(tick) {
+	return demo.events.filter((e) => e.name === 'round_start' && e.tick <= tick).length;
+}
+
+function seekTo(tick) {
+	tick = Math.max(0, Math.min(demo.lastTick, Math.round(tick)));
+	if (tick > sim.tick) {
+		fireEventsBetween(sim.tick, tick);
+	} else {
+		// назад: игра перезагружает демку и проходит её заново — события приходят повторно
+		sim.currentRound = 0;
+		fireEventsBetween(-1, tick);
+	}
+	sim.tick = tick;
+	sim.currentRound = roundAt(tick);
+}
+
+function exec(cmd) {
+	console.log(`[mock-hlae] exec: ${cmd}`);
+	const parts = cmd.trim().split(/\s+/);
+	switch (parts[0]) {
+		case 'demo_pause':
+			sim.paused = true;
+			break;
+		case 'demo_resume':
+			sim.paused = false;
+			break;
+		case 'demo_togglepause':
+			sim.paused = !sim.paused;
+			break;
+		case 'demo_timescale':
+			sim.timescale = Number(parts[1]) || 1;
+			break;
+		case 'mirv_skip':
+			if (parts[1] === 'tick' && parts[2] === 'to') seekTo(Number(parts[3]));
+			else if (parts[1] === 'tick') seekTo(sim.tick + Number(parts[2]));
+			break;
+	}
+}
+
+globalThis.mirv = {
+	events,
+	connect_async,
+	exec,
+	message: (s) => process.stdout.write(`[game] ${s}`),
+	warning: (s) => process.stdout.write(`[game:warn] ${s}`),
+	run_jobs: () => {},
+	run_jobs_async: () => {},
+	isPlayingDemo: () => true,
+	isDemoPaused: () => sim.paused,
+	getDemoTick: () => sim.tick,
+	getDemoTime: () => sim.tick / TICKRATE,
+	getDemoFilePath: () => 'replays/mock-match-de_mirage.dem',
+	resolveGamePath: (p) => `C:\\CS2\\game\\csgo\\${p.replace(/\//g, '\\')}`,
+	getGameDirectory: () => 'C:\\CS2\\game\\csgo',
+	getEntityFromIndex: (i) => controller(i - 1)
+};
+
+// ---------------------------------------------------------------------------
+// Запуск bridge.js и цикл кадров
+// ---------------------------------------------------------------------------
+const bridgePath = path.join(ROOT, 'hlae', 'bridge.js');
+function loadBridge() {
+	vm.runInThisContext(fs.readFileSync(bridgePath, 'utf8'), { filename: bridgePath });
+}
+loadBridge();
+
+// Ввести "r" + Enter — перезагрузить bridge.js (как повторный mirv_script_load в игре).
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (line) => {
+	if (line.trim() === 'r') {
+		console.log('[mock-hlae] перезагрузка bridge.js');
+		loadBridge();
+	}
+});
+
+console.log(`[mock-hlae] демка: ${demo.events.length} событий, ${demo.lastTick} тиков, скорость ×${SPEED}`);
+
+setInterval(() => {
+	if (!sim.paused && sim.tick < demo.lastTick) {
+		sim.acc += sim.timescale * SPEED;
+		const whole = Math.floor(sim.acc);
+		if (whole > 0) {
+			sim.acc -= whole;
+			const next = Math.min(demo.lastTick, sim.tick + whole);
+			fireEventsBetween(sim.tick, next);
+			sim.tick = next;
+		}
+	}
+	events.clientFrameStageNotify.dispatch({ curStage: 0, isBefore: true });
+	events.clientFrameStageNotify.dispatch({ curStage: 12, isBefore: true });
+}, 1000 / TICKRATE);

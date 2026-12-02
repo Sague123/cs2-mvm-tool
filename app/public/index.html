@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ru">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>CS2 MVM Tool</title>
+		<link rel="icon" href="data:," />
+		<link rel="stylesheet" href="style.css" />
+	</head>
+	<body>
+		<header class="topbar">
+			<div class="brand">CS2 MVM Tool <span class="ver">v0.1</span></div>
+			<div id="hlaeStatus" class="pill off" title="Статус подключения игры">HLAE: нет связи</div>
+			<div id="appStatus" class="pill off" title="Связь интерфейса с сервером">Сервер: нет связи</div>
+			<div id="demoName" class="demo" title="">Демка не открыта</div>
+		</header>
+
+		<section class="panel transport">
+			<div class="clock">
+				<div id="tickLabel" class="tick">—</div>
+				<div id="timeLabel" class="time">—</div>
+				<div id="pausedLabel" class="paused"></div>
+			</div>
+			<div class="buttons">
+				<button data-skip="-10" title="Назад 10 с">−10с</button>
+				<button data-skip="-1" title="Назад 1 с">−1с</button>
+				<button id="btnPlay" class="primary" title="Пауза / воспроизведение (Пробел)">❚❚</button>
+				<button data-skip="1" title="Вперёд 1 с">+1с</button>
+				<button data-skip="10" title="Вперёд 10 с">+10с</button>
+			</div>
+			<form id="gotoForm" class="field">
+				<label for="gotoTick">Тик</label>
+				<input id="gotoTick" type="number" min="0" step="1" placeholder="12345" />
+				<button type="submit">Перейти</button>
+			</form>
+			<div class="field">
+				<label for="speed">Скорость</label>
+				<select id="speed">
+					<option value="0.1">0.1×</option>
+					<option value="0.25">0.25×</option>
+					<option value="0.5">0.5×</option>
+					<option value="1" selected>1×</option>
+					<option value="2">2×</option>
+					<option value="4">4×</option>
+					<option value="8">8×</option>
+				</select>
+			</div>
+			<div class="field">
+				<label for="preroll">Пред-ролл, с</label>
+				<input id="preroll" type="number" min="0" max="30" step="0.5" value="3" />
+			</div>
+		</section>
+
+		<section class="panel timeline-panel">
+			<div class="filters">
+				<div class="field">
+					<label for="playerFilter">Игрок</label>
+					<select id="playerFilter">
+						<option value="">Все</option>
+					</select>
+				</div>
+				<label class="check"><input type="checkbox" id="fDeaths" /> и его смерти</label>
+				<label class="check"><input type="checkbox" id="fKills" checked /> Киллы</label>
+				<label class="check"><input type="checkbox" id="fRounds" checked /> Раунды</label>
+				<label class="check"><input type="checkbox" id="fBomb" checked /> Бомба</label>
+				<label class="check"><input type="checkbox" id="fHs" /> Только HS</label>
+				<span class="spacer"></span>
+				<button id="btnFit" title="Показать всю демку">Вся демка</button>
+				<button id="btnClear" title="Очистить собранные события">Очистить</button>
+			</div>
+			<div class="timeline-wrap">
+				<canvas id="timeline"></canvas>
+				<div id="tooltip" class="tooltip hidden"></div>
+			</div>
+			<div class="hint">
+				Клик — перейти к моменту · колесо — масштаб · перетаскивание — сдвиг. События собираются, пока демка
+				проигрывается (полный разбор демки — в следующей версии).
+			</div>
+		</section>
+
+		<section class="bottom">
+			<div class="panel events-panel">
+				<div class="panel-title">События <span id="eventCount" class="muted"></span></div>
+				<div id="eventList" class="event-list"></div>
+			</div>
+			<div class="panel console-panel">
+				<div class="panel-title">Консоль игры</div>
+				<div id="log" class="log"></div>
+				<form id="consoleForm" class="console-input">
+					<input id="consoleCmd" type="text" placeholder="например: mirv_deathmsg help" autocomplete="off" />
+					<button type="submit">Отправить</button>
+				</form>
+			</div>
+		</section>
+
+		<script src="app.js"></script>
+	</body>
+</html>

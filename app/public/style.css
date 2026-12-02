@@ -1,0 +1,286 @@
+:root {
+	--bg: #0f1115;
+	--panel: #171a21;
+	--panel-2: #1e222b;
+	--border: #2a2f3a;
+	--text: #e6e8ec;
+	--muted: #8a92a3;
+	--accent: #ff5a36;
+	--t: #e0a040;
+	--ct: #5aa0e0;
+	--ok: #3fb950;
+	--bad: #f85149;
+	font-family: 'Segoe UI', Inter, system-ui, sans-serif;
+	font-size: 13px;
+	color-scheme: dark;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+body {
+	margin: 0;
+	background: var(--bg);
+	color: var(--text);
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 8px;
+	height: 100vh;
+}
+
+button,
+input,
+select {
+	font: inherit;
+	color: var(--text);
+	background: var(--panel-2);
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	padding: 5px 10px;
+}
+
+button {
+	cursor: pointer;
+}
+button:hover {
+	border-color: #3a4150;
+	background: #252a35;
+}
+button.primary {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: #fff;
+	min-width: 48px;
+}
+input[type='number'] {
+	width: 90px;
+}
+input[type='checkbox'] {
+	accent-color: var(--accent);
+}
+
+.topbar {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.brand {
+	font-weight: 700;
+	font-size: 15px;
+}
+.ver {
+	color: var(--muted);
+	font-weight: 400;
+	font-size: 12px;
+}
+.pill {
+	padding: 3px 10px;
+	border-radius: 999px;
+	font-size: 12px;
+	border: 1px solid var(--border);
+}
+.pill.on {
+	color: var(--ok);
+	border-color: #23562f;
+	background: #12261a;
+}
+.pill.off {
+	color: var(--bad);
+	border-color: #5a2626;
+	background: #2a1414;
+}
+.demo {
+	color: var(--muted);
+	margin-left: auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: 50%;
+}
+
+.panel {
+	background: var(--panel);
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	padding: 10px;
+}
+.panel-title {
+	font-weight: 600;
+	margin-bottom: 6px;
+}
+.muted {
+	color: var(--muted);
+	font-weight: 400;
+}
+
+.transport {
+	display: flex;
+	align-items: center;
+	gap: 18px;
+	flex-wrap: wrap;
+}
+.clock {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	min-width: 260px;
+}
+.tick {
+	font-size: 22px;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+}
+.time {
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+.paused {
+	color: var(--t);
+	font-weight: 600;
+}
+.buttons {
+	display: flex;
+	gap: 4px;
+}
+.field {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.field label {
+	color: var(--muted);
+}
+
+.timeline-panel {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.filters {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	flex-wrap: wrap;
+}
+.check {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	cursor: pointer;
+}
+.spacer {
+	flex: 1;
+}
+.timeline-wrap {
+	position: relative;
+}
+#timeline {
+	width: 100%;
+	height: 150px;
+	display: block;
+	background: #12151b;
+	border-radius: 8px;
+	cursor: crosshair;
+}
+.tooltip {
+	position: absolute;
+	pointer-events: none;
+	background: #000c;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	padding: 4px 8px;
+	white-space: nowrap;
+	font-size: 12px;
+	transform: translate(-50%, -110%);
+}
+.hidden {
+	display: none;
+}
+.hint {
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.bottom {
+	display: grid;
+	grid-template-columns: 3fr 2fr;
+	gap: 8px;
+	flex: 1;
+	min-height: 0;
+}
+.events-panel,
+.console-panel {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+}
+.event-list,
+.log {
+	flex: 1;
+	overflow-y: auto;
+	background: #12151b;
+	border-radius: 8px;
+	padding: 4px;
+	min-height: 120px;
+}
+.ev {
+	display: grid;
+	grid-template-columns: 44px 64px 70px 1fr;
+	gap: 8px;
+	padding: 3px 6px;
+	border-radius: 4px;
+	cursor: pointer;
+	font-variant-numeric: tabular-nums;
+}
+.ev:hover {
+	background: #232835;
+}
+.ev .r,
+.ev .tm,
+.ev .tk {
+	color: var(--muted);
+}
+.ev.round {
+	color: var(--muted);
+	border-top: 1px solid var(--border);
+	margin-top: 2px;
+}
+.ev .t {
+	color: var(--t);
+}
+.ev .ct {
+	color: var(--ct);
+}
+.tag {
+	font-size: 11px;
+	padding: 0 5px;
+	border-radius: 4px;
+	background: #2a2f3a;
+	margin-left: 4px;
+}
+.tag.hs {
+	background: #5a2a1a;
+	color: #ffb199;
+}
+
+.log {
+	font-family: Consolas, 'JetBrains Mono', monospace;
+	font-size: 12px;
+}
+.log .err {
+	color: var(--bad);
+}
+.log .out {
+	color: var(--muted);
+}
+.console-input {
+	display: flex;
+	gap: 6px;
+	margin-top: 6px;
+}
+.console-input input {
+	flex: 1;
+	font-family: Consolas, 'JetBrains Mono', monospace;
+}
