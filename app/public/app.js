@@ -354,6 +354,35 @@ function annotateRounds(list) {
 	return list;
 }
 
+// Мультикиллы: киллы одного игрока за раунд (без тимкиллов и самоубийств).
+// Возвращает Map: событие -> { n, total, first, last } и список серий.
+function computeMultikills(list) {
+	const byKey = new Map();
+	for (const e of list) {
+		if (e.name !== 'player_death' || !e.data || e._round === 'W' || !e._round) continue;
+		const a = e.data.attacker_info;
+		const v = e.data.victim_info;
+		if (!a || !a.name || (v && v.name === a.name)) continue;
+		if (a.team != null && v && v.team != null && a.team === v.team) continue; // тимкилл
+		const key = `${e._round}|${a.steamId || a.name}`;
+		if (!byKey.has(key)) byKey.set(key, { player: a.name, steamId: a.steamId, round: e._round, kills: [] });
+		byKey.get(key).kills.push(e);
+	}
+	const marks = new Map();
+	const series = [];
+	for (const s of byKey.values()) {
+		if (s.kills.length < 2) continue;
+		series.push(s);
+		s.kills.forEach((e, i) => marks.set(e, { n: i + 1, total: s.kills.length }));
+	}
+	series.sort((x, y) => x.kills[0].tick - y.kills[0].tick);
+	return { marks, series };
+}
+
+function multikillLabel(n) {
+	return n >= 5 ? 'ACE' : `${n}K`;
+}
+
 function roundLabel(r) {
 	if (r === 'W') return 'W';
 	return r ? `R${r}` : '';
@@ -465,7 +494,9 @@ function killTags(d) {
 
 function renderEventList() {
 	const f = filters();
-	const list = annotateRounds(sortedEvents()).filter((e) => passes(e, f));
+	const all = annotateRounds(sortedEvents());
+	const mk = computeMultikills(all).marks;
+	const list = all.filter((e) => passes(e, f));
 	const box = $('eventList');
 	const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
 	box.textContent = '';
@@ -485,6 +516,8 @@ function renderEventList() {
 			main.append(document.createTextNode(` [${d.weapon || '?'}] → `));
 			main.append(el('span', teamClass(v.team), v.name || '?'));
 			for (const [t, c] of killTags(d)) main.append(el('span', `tag ${c}`, t));
+			const m = mk.get(e);
+			if (m) main.append(el('span', 'tag mk', `${multikillLabel(m.total)} · ${m.n}/${m.total}`));
 		} else {
 			row.classList.add('round');
 			main.textContent = describe(e);
@@ -655,6 +688,20 @@ function draw() {
 			app.drawn.push({ x, y: LANES.rounds, e });
 		}
 	}
+
+	// Мультикиллы: подпись над последним киллом серии
+	const mkInfo = computeMultikills(list);
+	ctx.font = 'bold 10px system-ui, sans-serif';
+	for (const sr of mkInfo.series) {
+		const last = sr.kills[sr.kills.length - 1];
+		if (!passes(last, f)) continue;
+		const x = xOf(last.tick, r, w);
+		if (x < 0 || x > w) continue;
+		const n = sr.kills.length;
+		ctx.fillStyle = n >= 5 ? '#ff5a36' : n >= 4 ? '#f0883e' : n >= 3 ? '#e3b341' : '#8b949e';
+		ctx.fillText(multikillLabel(n), x - 8, LANES.kills - 16);
+	}
+	ctx.font = '11px system-ui, sans-serif';
 
 	// Киллы
 	for (const e of list) {

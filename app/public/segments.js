@@ -209,6 +209,42 @@
 		changed();
 	});
 
+	// Мультикиллы -> сегменты: один сегмент на серию игрока в раунде
+	function multikillSeries() {
+		const min = Number($('segMkMin').value) || 3;
+		const only = $('segMkPlayerOnly').checked ? $('segAutoPlayer').value : '';
+		return computeMultikills(annotateRounds(sortedEvents())).series.filter(
+			(s) => s.kills.length >= min && (!only || s.player === only)
+		);
+	}
+	function updateMkInfo() {
+		const n = multikillSeries().length;
+		$('segMkInfo').textContent = n ? `найдено серий: ${n}` : 'серий нет';
+	}
+	for (const id of ['segMkMin', 'segMkPlayerOnly', 'segAutoPlayer']) $(id).addEventListener('change', updateMkInfo);
+	for (const t of ['snapshot', 'tabShown']) bus.addEventListener(t, updateMkInfo);
+
+	$('segMk').addEventListener('click', () => {
+		const series = multikillSeries();
+		if (series.length === 0) {
+			log('Подходящих мультикиллов нет', 'err');
+			return;
+		}
+		const rate = tickRate();
+		const before = Math.max(0, Number($('segBefore').value) || 0) * rate;
+		const after = Math.max(0, Number($('segAfter').value) || 0) * rate;
+		for (const sr of series) {
+			const first = sr.kills[0].tick;
+			const last = sr.kills[sr.kills.length - 1].tick;
+			const base = sr.player.replace(/[^A-Za-z0-9_\-]+/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '') || 'player';
+			const label = sr.kills.length >= 5 ? 'ACE' : `${sr.kills.length}K`;
+			const sgm = addSegment(first - before, last + after, `${base}_R${sr.round}_${label}`);
+			if (sgm) sgm.pov = sr.player;
+		}
+		log(`Сегменты из мультикиллов: ${series.length}`, 'out');
+		changed();
+	});
+
 	// ---------------------------------------------------------------------
 	// Таблица
 	// ---------------------------------------------------------------------

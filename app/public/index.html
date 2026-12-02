@@ -181,6 +181,18 @@
 						<label class="check"><input type="checkbox" id="segHsOnly" /> только HS</label>
 						<button id="segAuto" title="Создать сегменты вокруг киллов выбранного игрока">Киллы → сегменты</button>
 					</div>
+					<div class="row">
+						<span class="muted">Хайлайты:</span>
+						<select id="segMkMin">
+							<option value="2">от 2K</option>
+							<option value="3" selected>от 3K</option>
+							<option value="4">от 4K</option>
+							<option value="5">только ACE</option>
+						</select>
+						<label class="check"><input type="checkbox" id="segMkPlayerOnly" /> только выбранный игрок</label>
+						<button id="segMk" title="Сегмент на каждую серию: от первого до последнего килла игрока в раунде">Мультикиллы → сегменты</button>
+						<span id="segMkInfo" class="muted small"></span>
+					</div>
 					<div class="table-wrap">
 						<table id="segTable" class="skins-table">
 							<thead>
