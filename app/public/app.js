@@ -1,0 +1,658 @@
+// cs2-mvm-tool — веб-интерфейс.
+'use strict';
+
+const TEAM_T = 2;
+const TEAM_CT = 3;
+const KILL_EVENTS = new Set(['player_death']);
+const ROUND_EVENTS = new Set(['round_start', 'round_end', 'begin_new_match']);
+const BOMB_EVENTS = new Set(['bomb_planted', 'bomb_defused', 'bomb_exploded']);
+
+// ---------------------------------------------------------------------------
+// Состояние
+// ---------------------------------------------------------------------------
+const app = {
+	ws: null,
+	hlaeConnected: false,
+	hello: null,
+	state: null,
+	events: [],
+	view: null, // { start, end } в тиках; null = вся демка
+	hoverEvent: null
+};
+
+const $ = (id) => document.getElementById(id);
+
+// ---------------------------------------------------------------------------
+// Связь с сервером
+// ---------------------------------------------------------------------------
+function connect() {
+	const ws = new WebSocket(`ws://${location.host}/ui`);
+	app.ws = ws;
+	ws.onopen = () => {
+		setPill($('appStatus'), true, 'Сервер: ок');
+		log('Подключено к серверу', 'out');
+	};
+	ws.onclose = () => {
+		setPill($('appStatus'), false, 'Сервер: нет связи');
+		setHlae(false);
+		setTimeout(connect, 1000);
+	};
+	ws.onmessage = (e) => {
+		let msg;
+		try {
+			msg = JSON.parse(e.data);
+		} catch {
+			return;
+		}
+		handle(msg);
+	};
+}
+
+function send(obj) {
+	if (app.ws && app.ws.readyState === WebSocket.OPEN) {
+		app.ws.send(JSON.stringify(obj));
+		return true;
+	}
+	log('Нет связи с сервером', 'err');
+	return false;
+}
+
+function handle(msg) {
+	switch (msg.type) {
+		case 'snapshot':
+			setHlae(msg.hlaeConnected);
+			app.hello = msg.hello;
+			app.state = msg.state;
+			app.events = msg.events || [];
+			onEventsChanged(true);
+			renderHello();
+			renderState();
+			break;
+		case 'hlae':
+			setHlae(msg.connected);
+			log(msg.connected ? 'HLAE подключился' : 'HLAE отключился', msg.connected ? 'out' : 'err');
+			break;
+		case 'hello':
+			app.hello = msg.hello;
+			app.events = msg.events || [];
+			renderHello();
+			onEventsChanged(true);
+			break;
+		case 'state':
+			app.state = msg;
+			renderState();
+			drawTimeline();
+			break;
+		case 'gameEvent':
+			app.events.push(msg);
+			onEventsChanged(false);
+			break;
+		case 'error':
+			log(msg.message, 'err');
+			break;
+		case 'pong':
+			log(`pong (${Date.now() - msg.t} мс)`, 'out');
+			break;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Время
+// ---------------------------------------------------------------------------
+function tickRate() {
+	const s = app.state;
+	if (s && s.tick > 0 && s.time > 0) {
+		const r = s.tick / s.time;
+		if (r > 16 && r < 256) return r;
+	}
+	return 64;
+}
+
+function fmtTime(seconds) {
+	if (seconds == null || !isFinite(seconds)) return '—';
+	const sign = seconds < 0 ? '-' : '';
+	seconds = Math.abs(seconds);
+	const m = Math.floor(seconds / 60);
+	const s = seconds - m * 60;
+	return `${sign}${m}:${s.toFixed(1).padStart(4, '0')}`;
+}
+
+function tickToTime(tick) {
+	return tick / tickRate();
+}
+
+// ---------------------------------------------------------------------------
+// Рендер шапки и транспорта
+// ---------------------------------------------------------------------------
+function setPill(el, on, text) {
+	el.classList.toggle('on', on);
+	el.classList.toggle('off', !on);
+	el.textContent = text;
+}
+
+function setHlae(on) {
+	app.hlaeConnected = on;
+	setPill($('hlaeStatus'), on, on ? 'HLAE: подключён' : 'HLAE: нет связи');
+}
+
+function renderHello() {
+	const p = app.hello && app.hello.demoPath;
+	const name = p ? p.split(/[\\/]/).pop() : 'Демка не открыта';
+	$('demoName').textContent = name;
+	$('demoName').title = (app.hello && (app.hello.demoPathResolved || p)) || '';
+}
+
+function renderState() {
+	const s = app.state;
+	if (!s || !s.playing || s.tick == null) {
+		$('tickLabel').textContent = '—';
+		$('timeLabel').textContent = s && !s.playing ? 'демка не проигрывается' : '—';
+		$('pausedLabel').textContent = '';
+		return;
+	}
+	$('tickLabel').textContent = `Тик ${s.tick}`;
+	$('timeLabel').textContent = fmtTime(s.time);
+	$('pausedLabel').textContent = s.paused ? 'ПАУЗА' : '';
+	$('btnPlay').textContent = s.paused ? '▶' : '❚❚';
+}
+
+// ---------------------------------------------------------------------------
+// События: раунды, фильтры, список
+// ---------------------------------------------------------------------------
+function sortedEvents() {
+	return app.events.filter((e) => e.tick != null).sort((a, b) => a.tick - b.tick);
+}
+
+// Номер раунда для каждого события: считаем round_start после последнего begin_new_match.
+function annotateRounds(list) {
+	let round = 0;
+	for (const e of list) {
+		if (e.name === 'begin_new_match') round = 0;
+		if (e.name === 'round_start') round++;
+		e._round = round;
+	}
+	return list;
+}
+
+function filters() {
+	return {
+		player: $('playerFilter').value,
+		deaths: $('fDeaths').checked,
+		kills: $('fKills').checked,
+		rounds: $('fRounds').checked,
+		bomb: $('fBomb').checked,
+		hsOnly: $('fHs').checked
+	};
+}
+
+function passes(e, f) {
+	if (KILL_EVENTS.has(e.name)) {
+		if (!f.kills) return false;
+		const d = e.data || {};
+		if (f.hsOnly && !d.headshot) return false;
+		if (f.player) {
+			const a = d.attacker_info && d.attacker_info.name;
+			const v = d.victim_info && d.victim_info.name;
+			if (a !== f.player && !(f.deaths && v === f.player)) return false;
+		}
+		return true;
+	}
+	if (ROUND_EVENTS.has(e.name)) return f.rounds;
+	if (BOMB_EVENTS.has(e.name)) return f.bomb;
+	return false;
+}
+
+function playerNames() {
+	const names = new Set();
+	for (const e of app.events) {
+		if (e.name !== 'player_death' || !e.data) continue;
+		for (const k of ['attacker_info', 'victim_info']) {
+			const n = e.data[k] && e.data[k].name;
+			if (n) names.add(n);
+		}
+	}
+	return [...names].sort((a, b) => a.localeCompare(b));
+}
+
+function refreshPlayerFilter() {
+	const sel = $('playerFilter');
+	const current = sel.value;
+	const names = playerNames();
+	const existing = [...sel.options].slice(1).map((o) => o.value);
+	if (existing.join('\n') === names.join('\n')) return;
+	sel.length = 1;
+	for (const n of names) sel.add(new Option(n, n));
+	sel.value = names.includes(current) ? current : '';
+}
+
+let listTimer = null;
+function onEventsChanged(immediate) {
+	refreshPlayerFilter();
+	drawTimeline();
+	// Список перерисовываем с небольшой задержкой: при перемотке события приходят пачками.
+	clearTimeout(listTimer);
+	listTimer = setTimeout(renderEventList, immediate ? 0 : 150);
+}
+
+function teamClass(team) {
+	return team === TEAM_T ? 't' : team === TEAM_CT ? 'ct' : '';
+}
+
+function el(tag, cls, text) {
+	const n = document.createElement(tag);
+	if (cls) n.className = cls;
+	if (text != null) n.textContent = text;
+	return n;
+}
+
+function describe(e) {
+	const d = e.data || {};
+	switch (e.name) {
+		case 'round_start':
+			return `Начало раунда ${e._round}`;
+		case 'round_end': {
+			const w = d.winner === TEAM_T ? 'T' : d.winner === TEAM_CT ? 'CT' : '?';
+			return `Конец раунда — победа ${w}`;
+		}
+		case 'begin_new_match':
+			return 'Начало матча';
+		case 'bomb_planted':
+			return 'Бомба заложена';
+		case 'bomb_defused':
+			return 'Бомба обезврежена';
+		case 'bomb_exploded':
+			return 'Бомба взорвалась';
+		default:
+			return e.name;
+	}
+}
+
+function killTags(d) {
+	const tags = [];
+	if (d.headshot) tags.push(['HS', 'hs']);
+	if (d.penetrated) tags.push(['прострел', '']);
+	if (d.noscope) tags.push(['ноускоп', '']);
+	if (d.thrusmoke) tags.push(['смок', '']);
+	if (d.attackerinair) tags.push(['в прыжке', '']);
+	if (d.attackerblind) tags.push(['слепой', '']);
+	return tags;
+}
+
+function renderEventList() {
+	const f = filters();
+	const list = annotateRounds(sortedEvents()).filter((e) => passes(e, f));
+	const box = $('eventList');
+	const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
+	box.textContent = '';
+	const frag = document.createDocumentFragment();
+	for (const e of list) {
+		const row = el('div', 'ev');
+		row.dataset.tick = e.tick;
+		row.append(el('span', 'r', e._round ? `R${e._round}` : ''));
+		row.append(el('span', 'tm', fmtTime(tickToTime(e.tick))));
+		row.append(el('span', 'tk', String(e.tick)));
+		const main = el('span', 'main');
+		if (e.name === 'player_death') {
+			const d = e.data || {};
+			const a = d.attacker_info || {};
+			const v = d.victim_info || {};
+			main.append(el('span', teamClass(a.team), a.name || 'мир'));
+			main.append(document.createTextNode(` [${d.weapon || '?'}] → `));
+			main.append(el('span', teamClass(v.team), v.name || '?'));
+			for (const [t, c] of killTags(d)) main.append(el('span', `tag ${c}`, t));
+		} else {
+			row.classList.add('round');
+			main.textContent = describe(e);
+		}
+		row.append(main);
+		frag.append(row);
+	}
+	box.append(frag);
+	$('eventCount').textContent = `${list.length} / ${app.events.length}`;
+	if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+$('eventList').addEventListener('click', (ev) => {
+	const row = ev.target.closest('.ev');
+	if (row) seekWithPreroll(Number(row.dataset.tick));
+});
+
+// ---------------------------------------------------------------------------
+// Таймлайн
+// ---------------------------------------------------------------------------
+const canvas = $('timeline');
+const ctx = canvas.getContext('2d');
+const LANES = { rounds: 22, kills: 70, bomb: 120 };
+const PAD_L = 56; // место под подписи дорожек
+const PAD_R = 12;
+
+function fullRange() {
+	let max = 64 * 60;
+	if (app.state && app.state.tick) max = Math.max(max, app.state.tick);
+	for (const e of app.events) if (e.tick > max) max = e.tick;
+	return { start: 0, end: Math.ceil(max * 1.03) };
+}
+
+function range() {
+	return app.view || fullRange();
+}
+
+function xOf(tick, r, w) {
+	return PAD_L + ((tick - r.start) / (r.end - r.start)) * (w - PAD_L - PAD_R);
+}
+
+function tickOf(x, r, w) {
+	return r.start + ((x - PAD_L) / (w - PAD_L - PAD_R)) * (r.end - r.start);
+}
+
+let drawQueued = false;
+function drawTimeline() {
+	if (drawQueued) return;
+	drawQueued = true;
+	requestAnimationFrame(() => {
+		drawQueued = false;
+		draw();
+	});
+}
+
+function draw() {
+	const dpr = window.devicePixelRatio || 1;
+	const w = canvas.clientWidth;
+	const h = canvas.clientHeight;
+	if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+		canvas.width = w * dpr;
+		canvas.height = h * dpr;
+	}
+	ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+	ctx.clearRect(0, 0, w, h);
+
+	const r = range();
+	const f = filters();
+	const list = annotateRounds(sortedEvents());
+	app.drawn = [];
+
+	// Подписи дорожек
+	ctx.font = '11px system-ui, sans-serif';
+	ctx.textBaseline = 'middle';
+	ctx.fillStyle = '#5a6272';
+	ctx.fillText('раунды', 6, LANES.rounds);
+	ctx.fillText('киллы', 6, LANES.kills);
+	ctx.fillText('бомба', 6, LANES.bomb);
+
+	// Всё, что левее PAD_L, обрезаем — там подписи дорожек
+	ctx.save();
+	ctx.beginPath();
+	ctx.rect(PAD_L - 8, 0, w - PAD_L + 8, h);
+	ctx.clip();
+
+	// Сетка времени
+	const secs = (r.end - r.start) / tickRate();
+	const steps = [1, 5, 10, 30, 60, 120, 300, 600];
+	const step = steps.find((s) => secs / s <= 12) || 1200;
+	ctx.font = '11px system-ui, sans-serif';
+	ctx.textBaseline = 'top';
+	const firstSec = Math.ceil(tickToTime(r.start) / step) * step;
+	for (let s = firstSec; s * tickRate() <= r.end; s += step) {
+		const x = xOf(s * tickRate(), r, w);
+		ctx.strokeStyle = '#1f242e';
+		ctx.beginPath();
+		ctx.moveTo(x, 0);
+		ctx.lineTo(x, h);
+		ctx.stroke();
+		ctx.fillStyle = '#566';
+		ctx.fillText(fmtTime(s).replace(/\.0$/, ''), x + 3, h - 14);
+	}
+
+	ctx.textBaseline = 'middle';
+
+	// Раунды: заливка от round_start до round_end цветом победителя
+	if (f.rounds) {
+		let open = null;
+		for (const e of list) {
+			if (e.name === 'round_start') open = e;
+			if (e.name === 'round_end' && open) {
+				const x1 = xOf(open.tick, r, w);
+				const x2 = xOf(e.tick, r, w);
+				const winner = e.data && e.data.winner;
+				ctx.fillStyle = winner === TEAM_T ? '#e0a04022' : winner === TEAM_CT ? '#5aa0e022' : '#ffffff10';
+				ctx.fillRect(x1, LANES.rounds - 6, x2 - x1, 12);
+				open = null;
+			}
+		}
+		let lastLabelX = -Infinity;
+		for (const e of list) {
+			if (e.name !== 'round_start' || !passes(e, f)) continue;
+			const x = xOf(e.tick, r, w);
+			if (x < 0 || x > w) continue;
+			ctx.strokeStyle = '#3a4150';
+			ctx.beginPath();
+			ctx.moveTo(x, LANES.rounds - 8);
+			ctx.lineTo(x, h - 18);
+			ctx.stroke();
+			// подписи раундов не должны налезать друг на друга
+			if (x - lastLabelX >= 26) {
+				ctx.fillStyle = '#9aa3b5';
+				ctx.fillText(`R${e._round}`, x + 3, LANES.rounds);
+				lastLabelX = x;
+			}
+			app.drawn.push({ x, y: LANES.rounds, e });
+		}
+	}
+
+	// Киллы
+	for (const e of list) {
+		if (e.name !== 'player_death' || !passes(e, f)) continue;
+		const x = xOf(e.tick, r, w);
+		if (x < -5 || x > w + 5) continue;
+		const d = e.data || {};
+		const team = d.attacker_info && d.attacker_info.team;
+		const isDeath = f.player && d.attacker_info && d.attacker_info.name !== f.player;
+		ctx.fillStyle = isDeath ? '#f85149' : team === TEAM_T ? '#e0a040' : team === TEAM_CT ? '#5aa0e0' : '#aaa';
+		ctx.beginPath();
+		ctx.arc(x, LANES.kills, 5, 0, Math.PI * 2);
+		ctx.fill();
+		if (d.headshot) {
+			ctx.strokeStyle = '#fff';
+			ctx.lineWidth = 1.5;
+			ctx.beginPath();
+			ctx.arc(x, LANES.kills, 7.5, 0, Math.PI * 2);
+			ctx.stroke();
+			ctx.lineWidth = 1;
+		}
+		app.drawn.push({ x, y: LANES.kills, e });
+	}
+
+	// Бомба
+	if (f.bomb) {
+		for (const e of list) {
+			if (!BOMB_EVENTS.has(e.name)) continue;
+			const x = xOf(e.tick, r, w);
+			if (x < -5 || x > w + 5) continue;
+			ctx.fillStyle =
+				e.name === 'bomb_planted' ? '#f85149' : e.name === 'bomb_defused' ? '#5aa0e0' : '#e0a040';
+			ctx.fillRect(x - 4, LANES.bomb - 4, 8, 8);
+			app.drawn.push({ x, y: LANES.bomb, e });
+		}
+	}
+
+	// Курсор воспроизведения
+	if (app.state && app.state.tick != null) {
+		const x = xOf(app.state.tick, r, w);
+		ctx.strokeStyle = '#ff5a36';
+		ctx.lineWidth = 2;
+		ctx.beginPath();
+		ctx.moveTo(x, 0);
+		ctx.lineTo(x, h);
+		ctx.stroke();
+		ctx.lineWidth = 1;
+	}
+
+	// Подсветка наведённого
+	if (app.hoverEvent) {
+		ctx.strokeStyle = '#fff';
+		ctx.beginPath();
+		ctx.arc(app.hoverEvent.x, app.hoverEvent.y, 10, 0, Math.PI * 2);
+		ctx.stroke();
+	}
+	ctx.restore();
+}
+
+function nearestDrawn(x, y) {
+	let best = null;
+	let bestD = 100; // 10 px
+	for (const it of app.drawn || []) {
+		const d = (it.x - x) ** 2 + (it.y - y) ** 2;
+		if (d < bestD) {
+			bestD = d;
+			best = it;
+		}
+	}
+	return best;
+}
+
+function tooltipText(e) {
+	if (e.name === 'player_death') {
+		const d = e.data || {};
+		const tags = killTags(d)
+			.map((t) => t[0])
+			.join(', ');
+		return `R${e._round} ${fmtTime(tickToTime(e.tick))} · ${(d.attacker_info && d.attacker_info.name) || 'мир'} [${d.weapon}] → ${(d.victim_info && d.victim_info.name) || '?'}${tags ? ' · ' + tags : ''}`;
+	}
+	return `${fmtTime(tickToTime(e.tick))} · ${describe(e)}`;
+}
+
+let drag = null;
+canvas.addEventListener('mousedown', (ev) => {
+	drag = { x0: ev.offsetX, view0: { ...range() }, moved: false };
+});
+window.addEventListener('mouseup', (ev) => {
+	if (!drag) return;
+	const wasDrag = drag.moved;
+	drag = null;
+	if (wasDrag || ev.target !== canvas) return;
+	const hit = nearestDrawn(ev.offsetX, ev.offsetY);
+	if (hit) seekWithPreroll(hit.e.tick);
+	else seek(Math.round(tickOf(ev.offsetX, range(), canvas.clientWidth)));
+});
+canvas.addEventListener('mousemove', (ev) => {
+	const w = canvas.clientWidth;
+	if (drag) {
+		const dx = ev.offsetX - drag.x0;
+		if (Math.abs(dx) > 3) drag.moved = true;
+		if (drag.moved) {
+			const v = drag.view0;
+			const dt = (dx / (w - PAD_L - PAD_R)) * (v.end - v.start);
+			app.view = { start: v.start - dt, end: v.end - dt };
+			drawTimeline();
+		}
+		return;
+	}
+	const hit = nearestDrawn(ev.offsetX, ev.offsetY);
+	app.hoverEvent = hit;
+	const tip = $('tooltip');
+	if (hit) {
+		tip.textContent = tooltipText(hit.e);
+		tip.classList.remove('hidden');
+		const half = tip.offsetWidth / 2;
+		tip.style.left = `${Math.min(Math.max(hit.x, half + 2), w - half - 2)}px`;
+		tip.style.top = `${hit.y}px`;
+	} else {
+		tip.classList.add('hidden');
+	}
+	drawTimeline();
+});
+canvas.addEventListener('mouseleave', () => {
+	app.hoverEvent = null;
+	$('tooltip').classList.add('hidden');
+	drawTimeline();
+});
+canvas.addEventListener(
+	'wheel',
+	(ev) => {
+		ev.preventDefault();
+		const w = canvas.clientWidth;
+		const r = range();
+		const at = tickOf(ev.offsetX, r, w);
+		const k = ev.deltaY > 0 ? 1.25 : 0.8;
+		let start = at - (at - r.start) * k;
+		let end = at + (r.end - at) * k;
+		if (end - start < 64) return; // не меньше секунды
+		const full = fullRange();
+		if (end - start >= full.end - full.start) {
+			app.view = null;
+		} else {
+			app.view = { start, end };
+		}
+		drawTimeline();
+	},
+	{ passive: false }
+);
+window.addEventListener('resize', drawTimeline);
+
+// ---------------------------------------------------------------------------
+// Управление демкой
+// ---------------------------------------------------------------------------
+function seek(tick) {
+	tick = Math.max(0, Math.round(tick));
+	if (send({ type: 'seek', tick })) log(`→ тик ${tick}`, 'out');
+}
+
+function seekWithPreroll(tick) {
+	const pre = Math.max(0, Number($('preroll').value) || 0);
+	seek(tick - pre * tickRate());
+}
+
+for (const b of document.querySelectorAll('[data-skip]')) {
+	b.addEventListener('click', () => send({ type: 'skip', ticks: Math.round(Number(b.dataset.skip) * tickRate()) }));
+}
+$('btnPlay').addEventListener('click', () => send({ type: 'togglePause' }));
+$('gotoForm').addEventListener('submit', (ev) => {
+	ev.preventDefault();
+	const v = $('gotoTick').value;
+	if (v !== '') seek(Number(v));
+});
+$('speed').addEventListener('change', () => send({ type: 'timescale', value: Number($('speed').value) }));
+$('btnFit').addEventListener('click', () => {
+	app.view = null;
+	drawTimeline();
+});
+$('btnClear').addEventListener('click', () => send({ type: 'clearEvents' }));
+for (const id of ['playerFilter', 'fDeaths', 'fKills', 'fRounds', 'fBomb', 'fHs']) {
+	$(id).addEventListener('change', () => onEventsChanged(true));
+}
+
+window.addEventListener('keydown', (ev) => {
+	const t = ev.target;
+	// В текстовых полях и списках клавиши работают как обычно; чекбоксы не перехватывают пробел.
+	if (t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && t.type !== 'checkbox')) return;
+	if (ev.code === 'Space') {
+		ev.preventDefault();
+		send({ type: 'togglePause' });
+	} else if (ev.code === 'ArrowLeft') {
+		send({ type: 'skip', ticks: -Math.round((ev.shiftKey ? 10 : 1) * tickRate()) });
+	} else if (ev.code === 'ArrowRight') {
+		send({ type: 'skip', ticks: Math.round((ev.shiftKey ? 10 : 1) * tickRate()) });
+	}
+});
+
+// ---------------------------------------------------------------------------
+// Консоль
+// ---------------------------------------------------------------------------
+function log(text, cls) {
+	const box = $('log');
+	const line = el('div', cls || '', `${new Date().toLocaleTimeString()}  ${text}`);
+	box.append(line);
+	while (box.childNodes.length > 300) box.firstChild.remove();
+	box.scrollTop = box.scrollHeight;
+}
+
+$('consoleForm').addEventListener('submit', (ev) => {
+	ev.preventDefault();
+	const cmd = $('consoleCmd').value.trim();
+	if (!cmd) return;
+	if (send({ type: 'exec', cmd })) log(`> ${cmd}`);
+	$('consoleCmd').value = '';
+});
+
+connect();
+drawTimeline();

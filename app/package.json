@@ -1,0 +1,17 @@
+{
+	"name": "cs2-mvm-tool",
+	"version": "0.1.0",
+	"description": "Интерфейс для работы с демками CS2 поверх HLAE: таймлайн событий, управление демкой",
+	"type": "module",
+	"private": true,
+	"engines": {
+		"node": ">=20"
+	},
+	"scripts": {
+		"start": "node server.js",
+		"mock": "node ../tools/mock-hlae.mjs"
+	},
+	"dependencies": {
+		"ws": "^8.18.0"
+	}
+}
