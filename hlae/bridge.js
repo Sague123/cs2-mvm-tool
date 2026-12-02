@@ -19,7 +19,7 @@ if (typeof mirv === 'undefined' || !mirv.events || !mirv.events.cViewRenderSetup
 		mirv.warning('[cs2-mvm-tool] Нужен HLAE 2.191.0 или новее (нет mirv.events). Обновите HLAE.\n');
 } else {
 	const ID = 'cs2-mvm-tool/bridge';
-	const BRIDGE_VERSION = '0.4.0';
+	const BRIDGE_VERSION = '0.5.0';
 	// 127.0.0.1, а не localhost: на Windows localhost может резолвиться в ::1.
 	const WS_ADDRESS = 'ws://127.0.0.1:31337/mirv?hlae=1';
 
@@ -433,7 +433,80 @@ if (typeof mirv === 'undefined' || !mirv.events || !mirv.events.cViewRenderSetup
 			return v;
 		}
 
+		// ---------------------------------------------------------------------
+		// Одномерные дорожки (эффекты): ключи { t, v, interp }
+		// ---------------------------------------------------------------------
+		function prepareTrack(keys) {
+			var ks = sortKeys(
+				(keys || []).filter(function (k) {
+					return k && typeof k.t === 'number' && typeof k.v === 'number';
+				})
+			);
+			return { keys: ks, slopes: { v: slopes(ks, 'v') }, arc: null };
+		}
+
+		function evalTrack(p, t, def) {
+			if (!p || p.keys.length === 0) return def;
+			return baseEval(p, 'v', t);
+		}
+
+		// Фаза шейка = интеграл частоты по времени (в оборотах). Таблица по тикам, чтобы при
+		// перемотке и повторной записи шум был тем же самым, а смена частоты не давала скачков.
+		var PHASE_STEP = 4; // тиков
+
+		function buildPhaseTable(freqTrack, defFreq, tickrate, endTick) {
+			var n = Math.max(2, Math.ceil(endTick / PHASE_STEP) + 1);
+			var table = new Array(n);
+			var acc = 0;
+			table[0] = 0;
+			for (var i = 1; i < n; i++) {
+				var tMid = (i - 0.5) * PHASE_STEP;
+				acc += (evalTrack(freqTrack, tMid, defFreq) * PHASE_STEP) / tickrate;
+				table[i] = acc;
+			}
+			return { table: table, defFreq: defFreq, freqTrack: freqTrack, tickrate: tickrate };
+		}
+
+		function phaseAt(pt, tTicks) {
+			if (tTicks <= 0) return (tTicks / pt.tickrate) * evalTrack(pt.freqTrack, 0, pt.defFreq);
+			var f = tTicks / PHASE_STEP;
+			var i = Math.floor(f);
+			var last = pt.table.length - 1;
+			if (i >= last) {
+				var tail = ((tTicks - last * PHASE_STEP) / pt.tickrate) * evalTrack(pt.freqTrack, tTicks, pt.defFreq);
+				return pt.table[last] + tail;
+			}
+			return pt.table[i] + (pt.table[i + 1] - pt.table[i]) * (f - i);
+		}
+
+		// Плавный шум «ручной камеры»: сумма синусов с некратными частотами, своя для каждого канала.
+		var SHAKE = {
+			x: [1.0, 0.13, 2.31, 1.7, 4.73, 0.4],
+			y: [0.93, 2.9, 2.07, 0.25, 5.11, 3.3],
+			z: [1.11, 1.3, 2.53, 4.1, 3.97, 2.2],
+			pitch: [1.07, 0.7, 2.19, 5.2, 4.41, 1.9],
+			yaw: [0.97, 3.6, 1.89, 2.4, 4.97, 0.8],
+			roll: [0.89, 4.4, 2.41, 1.1, 3.83, 5.9]
+		};
+		var SHAKE_SCALE = { x: 1, y: 1, z: 0.7, pitch: 0.35, yaw: 0.35, roll: 0.2 };
+
+		function shakeOffsets(phase, amp) {
+			var out = {};
+			var TAU = Math.PI * 2;
+			for (var c in SHAKE) {
+				var q = SHAKE[c];
+				var n = 0.5 * Math.sin(TAU * q[0] * phase + q[1]) + 0.3 * Math.sin(TAU * q[2] * phase + q[3]) + 0.2 * Math.sin(TAU * q[4] * phase + q[5]);
+				out[c] = n * amp * SHAKE_SCALE[c];
+			}
+			return out;
+		}
+
 		root.CameraEval = {
+			prepareTrack: prepareTrack,
+			evalTrack: evalTrack,
+			buildPhaseTable: buildPhaseTable,
+			phaseAt: phaseAt,
+			shakeOffsets: shakeOffsets,
 			CHANNELS: CHANNELS,
 			prepare: prepare,
 			evaluatePrepared: evaluatePrepared,
@@ -571,6 +644,87 @@ if (typeof mirv === 'undefined' || !mirv.events || !mirv.events.cViewRenderSetup
 			cp.add(t / TICKRATE + timeOffset, new AdvancedfxCampathValue(new AdvancedfxMathVector3(v.x, v.y, v.z), q, v.fov, false));
 		}
 		exec('mirv_campath draw enabled 1');
+	}
+
+	// ---------------------------------------------------------------------
+	// Эффекты: шейк, скорость демки по дорожке (slow-mo), dolly zoom
+	// ---------------------------------------------------------------------
+	const effects = {
+		shakeOn: false,
+		shakeOnGame: false, // поверх любой камеры (свободная / POV), не только нашей
+		ampTrack: CameraEval.prepareTrack([]),
+		ampDef: 0,
+		phase: CameraEval.buildPhaseTable(CameraEval.prepareTrack([]), 1.5, TICKRATE, 64),
+		speedOn: false,
+		speedTrack: CameraEval.prepareTrack([]),
+		lastSpeed: null,
+		dolly: false,
+		dollyRef: null
+	};
+	let lastOutView = null;
+	let lastViewSent = 0;
+
+	function effectsSet(msg) {
+		const sh = msg.shake || {};
+		effects.shakeOn = sh.enabled === true;
+		effects.shakeOnGame = sh.onGame === true;
+		effects.ampTrack = CameraEval.prepareTrack(sh.ampKeys);
+		effects.ampDef = Math.max(0, Number(sh.amp) || 0);
+		const freqTrack = CameraEval.prepareTrack(sh.freqKeys);
+		const lastFreqKey = freqTrack.keys.length ? freqTrack.keys[freqTrack.keys.length - 1].t : 0;
+		effects.phase = CameraEval.buildPhaseTable(freqTrack, Math.max(0.01, Number(sh.freq) || 1.5), TICKRATE, lastFreqKey + 640);
+		const sp = msg.speed || {};
+		const wasSpeed = effects.speedOn && effects.speedTrack.keys.length > 0;
+		effects.speedOn = sp.enabled === true;
+		effects.speedTrack = CameraEval.prepareTrack(sp.keys);
+		if (wasSpeed && !(effects.speedOn && effects.speedTrack.keys.length > 0)) {
+			exec('demo_timescale 1');
+			effects.lastSpeed = null;
+		}
+		effects.dolly = !!(msg.dolly && msg.dolly.enabled);
+		effects.dollyRef = null;
+	}
+
+	// Скорость демки по дорожке: только при проигрывании, не во время перемоток / догонки.
+	function updateSpeed() {
+		if (!effects.speedOn || effects.speedTrack.keys.length === 0) return;
+		if (prime || (render && render.phase !== 'recording')) return;
+		if (!safe(() => mirv.isPlayingDemo(), false) || safe(() => mirv.isDemoPaused(), false)) return;
+		const dt = safe(() => mirv.getDemoTime(), null);
+		if (dt === null) return;
+		const v = Math.min(16, Math.max(0.01, CameraEval.evalTrack(effects.speedTrack, dt * TICKRATE, 1)));
+		if (effects.lastSpeed === null || Math.abs(v - effects.lastSpeed) > 0.004) {
+			exec('demo_timescale ' + v.toFixed(3));
+			effects.lastSpeed = v;
+		}
+	}
+
+	// Dolly zoom: FOV меняется так, что цель look-at остаётся того же размера в кадре.
+	function applyDolly(v, t) {
+		if (!lookAtPoint) return v;
+		const d = Math.sqrt(
+			(lookAtPoint[0] - v.x) * (lookAtPoint[0] - v.x) + (lookAtPoint[1] - v.y) * (lookAtPoint[1] - v.y) + (lookAtPoint[2] - v.z) * (lookAtPoint[2] - v.z)
+		);
+		if (d < 1) return v;
+		if (!effects.dollyRef || t < effects.dollyRef.t - 1) effects.dollyRef = { t, d0: d, fov0: v.fov };
+		const half = (effects.dollyRef.fov0 * Math.PI) / 360;
+		const fov = (Math.atan((Math.tan(half) * effects.dollyRef.d0) / d) * 360) / Math.PI;
+		v.fov = Math.min(150, Math.max(5, fov));
+		return v;
+	}
+
+	function applyShake(v, t) {
+		if (!effects.shakeOn) return v;
+		const amp = CameraEval.evalTrack(effects.ampTrack, t, effects.ampDef);
+		if (!(amp > 0)) return v;
+		const o = CameraEval.shakeOffsets(CameraEval.phaseAt(effects.phase, t), amp);
+		v.x += o.x;
+		v.y += o.y;
+		v.z += o.z;
+		v.pitch += o.pitch;
+		v.yaw += o.yaw;
+		v.roll += o.roll;
+		return v;
 	}
 
 	// ---------------------------------------------------------------------
@@ -737,6 +891,9 @@ if (typeof mirv === 'undefined' || !mirv.events || !mirv.events.cViewRenderSetup
 				if (typeof msg.clearDeathmsgOnRoundStart === 'boolean')
 					config.clearDeathmsgOnRoundStart = msg.clearDeathmsgOnRoundStart;
 				break;
+			case 'effects':
+				effectsSet(msg);
+				break;
 			case 'render':
 				if (msg.cmd === 'start') {
 					if (render) renderFinish(false, 'перезапуск');
@@ -833,12 +990,34 @@ if (typeof mirv === 'undefined' || !mirv.events || !mirv.events.cViewRenderSetup
 		const dt = safe(() => mirv.getDemoTime(), null);
 		if (dt === null) return undefined;
 		timeOffset = e.curTime - dt;
-		if (!camera.enabled || !camera.prepared || camera.prepared.keys.length === 0) return undefined;
 		const t = dt * TICKRATE;
-		if (!camera.holdEnds && (t < camera.range.start || t > camera.range.end)) return undefined;
 		const frameSec = prevAbsTime === null ? 0 : Math.min(0.5, Math.max(0, e.absTime - prevAbsTime));
 		prevAbsTime = e.absTime;
-		const v = applyLookAt(CameraEval.evaluatePrepared(camera.prepared, t), frameSec);
+		const camActive =
+			camera.enabled &&
+			camera.prepared &&
+			camera.prepared.keys.length > 0 &&
+			(camera.holdEnds || (t >= camera.range.start && t <= camera.range.end));
+		let v = null;
+		if (camActive) v = applyLookAt(CameraEval.evaluatePrepared(camera.prepared, t), frameSec);
+		else if (effects.shakeOnGame && (effects.shakeOn || effects.dolly)) {
+			// Эффекты поверх любой камеры: берём вид игры / свободной камеры
+			v = { ...lastUserView };
+			if (effects.dolly) {
+				const keepAngles = { pitch: v.pitch, yaw: v.yaw };
+				applyLookAt(v, frameSec); // обновит цель; углы оставим как есть
+				v.pitch = keepAngles.pitch;
+				v.yaw = keepAngles.yaw;
+			}
+		}
+		if (!v) {
+			lastOutView = lastUserView;
+			effects.dollyRef = null;
+			return undefined;
+		}
+		if (effects.dolly && camera.lookAt) applyDolly(v, t);
+		applyShake(v, t);
+		lastOutView = v;
 		return { x: v.x, y: v.y, z: v.z, rX: v.pitch, rY: v.yaw, rZ: v.roll, fov: v.fov };
 	});
 
@@ -895,7 +1074,13 @@ if (typeof mirv === 'undefined' || !mirv.events || !mirv.events.cViewRenderSetup
 				}
 				updatePrime();
 				updateRender();
+				updateSpeed();
 				maybeSendState();
+				// Текущий вид (для панелей «Свободная камера» и «Секвенсор»), ~10 раз в секунду
+				if (lastUserView && nowMs() - lastViewSent >= 100) {
+					lastViewSent = nowMs();
+					conn.send({ type: 'view', user: lastUserView, out: lastOutView });
+				}
 				conn.flush();
 			}
 

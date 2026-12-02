@@ -55,5 +55,25 @@ const sp2 = [];
 for (let t = 0; t < 230; t += 1) sp2.push(Math.abs(C.evaluatePrepared(plain, t + 1).x - C.evaluatePrepared(plain, t).x));
 assert(Math.max(...sp2) / Math.min(...sp2.filter((v) => v > 0)) > 3, 'без режима скорость неравномерная (контроль)');
 
+// дорожки эффектов
+{
+	const tr = C.prepareTrack([{ t: 0, v: 1 }, { t: 64, v: 0.25, interp: 'linear' }, { t: 128, v: 0.25 }]);
+	assert(C.evalTrack(tr, -10, 9) === 1 && C.evalTrack(tr, 200, 9) === 0.25, 'дорожка: края');
+	assert(C.evalTrack(C.prepareTrack([]), 50, 9) === 9, 'дорожка без ключей = значение по умолчанию');
+	// фаза: при постоянной частоте 2 Гц за 1 с (64 тика) — 2 оборота
+	const pt = C.buildPhaseTable(C.prepareTrack([]), 2, 64, 6400);
+	assert(Math.abs(C.phaseAt(pt, 64) - 2) < 1e-9 && Math.abs(C.phaseAt(pt, 6400 + 64) - 202) < 1e-9, 'фаза при постоянной частоте');
+	// при смене частоты фаза непрерывна (нет скачков)
+	const pf = C.buildPhaseTable(C.prepareTrack([{ t: 0, v: 1 }, { t: 640, v: 10 }]), 1, 64, 2000);
+	let jump = 0;
+	for (let t = 1; t < 1500; t += 0.5) jump = Math.max(jump, Math.abs(C.phaseAt(pf, t) - C.phaseAt(pf, t - 0.5)));
+	assert(jump < 0.1, 'фаза без скачков, max шаг ' + jump.toFixed(4));
+	// шум: ограничен амплитудой и детерминирован
+	const a = C.shakeOffsets(12.34, 3);
+	const b = C.shakeOffsets(12.34, 3);
+	assert(JSON.stringify(a) === JSON.stringify(b) && Math.abs(a.x) <= 3 && Math.abs(a.pitch) <= 3 * 0.35, 'шейк детерминирован и в пределах');
+	assert(Object.values(C.shakeOffsets(5, 0)).every((v) => v === 0), 'шейк 0 при силе 0');
+}
+
 console.log(ok ? 'camera-eval: все проверки пройдены' : 'есть ошибки');
 process.exit(ok ? 0 : 1);

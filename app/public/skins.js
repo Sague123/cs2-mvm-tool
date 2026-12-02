@@ -11,11 +11,15 @@
 	};
 
 	function requestKits() {
-		if (skins.kits.length === 0) send({ type: 'kits' });
+		if (skins.kits.length === 0 && app.ws && app.ws.readyState === WebSocket.OPEN) send({ type: 'kits' });
 	}
 
 	bus.addEventListener('tabShown', (e) => {
 		if (e.detail === 'skins') requestKits();
+	});
+
+	bus.addEventListener('snapshot', () => {
+		if (app.isPanelVisible && app.isPanelVisible('skins')) requestKits();
 	});
 
 	bus.addEventListener('kits', (e) => {

@@ -17,6 +17,10 @@ const PORT = Number(process.env.PORT) || 31337;
 const APP_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(APP_DIR, 'public');
 const BRIDGE_PATH = path.resolve(APP_DIR, '..', 'hlae', 'bridge.js');
+// Сторонние файлы для интерфейса (из node_modules)
+const VENDOR = {
+	'/vendor/dockview-core.min.js': path.join(APP_DIR, 'node_modules', 'dockview-core', 'dist', 'dockview-core.min.js')
+};
 const MAX_EVENTS = 20000;
 
 // Команды, которые UI может отправить в игру.
@@ -33,7 +37,8 @@ const UI_TO_HLAE = new Set([
 	'hello',
 	'config',
 	'camera',
-	'render'
+	'render',
+	'effects'
 ]);
 
 const MIME = {
@@ -119,8 +124,8 @@ const server = http.createServer((req, res) => {
 	const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
 	let rel = decodeURIComponent(url.pathname);
 	if (rel === '/') rel = '/index.html';
-	const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
-	if (!filePath.startsWith(PUBLIC_DIR + path.sep)) {
+	const filePath = VENDOR[rel] || path.normalize(path.join(PUBLIC_DIR, rel));
+	if (!VENDOR[rel] && !filePath.startsWith(PUBLIC_DIR + path.sep)) {
 		res.writeHead(403).end();
 		return;
 	}
@@ -318,6 +323,13 @@ wssUi.on('connection', (ws) => {
 		}
 	});
 });
+
+// Запуск из десктоп-окна: родитель закрыл stdin (вышел или упал) — выходим тоже.
+if (process.env.MVM_EXIT_WITH_PARENT) {
+	process.stdin.on('end', () => process.exit(0));
+	process.stdin.on('error', () => process.exit(0));
+	process.stdin.resume();
+}
 
 server.listen(PORT, HOST, () => {
 	console.log(`cs2-mvm-tool: интерфейс на http://${HOST}:${PORT}`);

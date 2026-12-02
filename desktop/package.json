@@ -1,0 +1,13 @@
+{
+	"name": "cs2-mvm-desktop",
+	"version": "0.5.0",
+	"description": "Десктоп-окно cs2-mvm-tool поверх CS2 (Electron)",
+	"main": "main.cjs",
+	"private": true,
+	"scripts": {
+		"start": "electron ."
+	},
+	"devDependencies": {
+		"electron": "45.6.0"
+	}
+}

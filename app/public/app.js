@@ -89,7 +89,7 @@ function redo() {
 
 window.addEventListener('keydown', (ev) => {
 	const t = ev.target;
-	if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') return;
+	if (isTypingTarget(t)) return;
 	if (!(ev.ctrlKey || ev.metaKey)) return;
 	if (ev.code === 'KeyZ' && !ev.shiftKey) {
 		ev.preventDefault();
@@ -132,7 +132,45 @@ bus.addEventListener('project', (e) => {
 	if (d.data) log(`Проект загружен: ${d.file}`, 'out');
 });
 
-const $ = (id) => document.getElementById(id);
+// Элементы с id запоминаются при запуске: панели переносятся между окнами
+// (вынесенные панели), а ссылки на элементы остаются рабочими.
+const ELEMENTS = new Map();
+for (const el of document.querySelectorAll('[id]')) ELEMENTS.set(el.id, el);
+const $ = (id) => ELEMENTS.get(id) || document.getElementById(id);
+
+// Фокус в поле ввода текста/чисел — горячие клавиши не перехватываем
+// (чекбоксы, кнопки и ползунки не мешают горячим клавишам).
+const TYPING_INPUTS = new Set(['text', 'number', 'search', 'password', 'email', 'url', 'tel']);
+function isTypingTarget(t) {
+	if (!t || !t.tagName) return false;
+	if (t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable) return true;
+	return t.tagName === 'INPUT' && TYPING_INPUTS.has((t.type || 'text').toLowerCase());
+}
+
+// Отрисовка: requestAnimationFrame окна, где сейчас холст (у вынесенной панели — своё окно),
+// а если окно скрыто — таймер.
+function scheduleFrame(el, fn) {
+	const win = (el && el.ownerDocument && el.ownerDocument.defaultView) || window;
+	if (win.document.hidden) setTimeout(fn, 16);
+	else win.requestAnimationFrame(fn);
+}
+
+// Следить за размером элемента (панели меняют размер, ResizeObserver не видит другие окна).
+const sizeWatchers = [];
+function watchSize(el, fn) {
+	sizeWatchers.push({ el, fn, w: el.clientWidth, h: el.clientHeight });
+}
+setInterval(() => {
+	for (const s of sizeWatchers) {
+		const w = s.el.clientWidth;
+		const h = s.el.clientHeight;
+		if (w !== s.w || h !== s.h) {
+			s.w = w;
+			s.h = h;
+			s.fn();
+		}
+	}
+}, 200);
 
 // ---------------------------------------------------------------------------
 // Связь с сервером
@@ -568,7 +606,7 @@ let drawQueued = false;
 function drawTimeline() {
 	if (drawQueued) return;
 	drawQueued = true;
-	requestAnimationFrame(() => {
+	scheduleFrame(canvas, () => {
 		drawQueued = false;
 		draw();
 	});
@@ -853,102 +891,94 @@ function snapTick(tick, r, w, shift) {
 	return snap !== null ? snap : tick;
 }
 
-let drag = null;
-let keyDrag = null;
-let segDrag = null;
-canvas.addEventListener('mousedown', (ev) => {
-	const se = app.segments && segEdgeAt(ev.offsetX, ev.offsetY);
+// Мышь на таймлайне: pointer-события с захватом — работают и в вынесенном окне панели.
+let drag = null; // { type: 'pan' | 'key' | 'seg', ... }
+
+function localXY(ev) {
+	const rect = canvas.getBoundingClientRect();
+	return [ev.clientX - rect.left, ev.clientY - rect.top];
+}
+
+canvas.addEventListener('pointerdown', (ev) => {
+	if (ev.button !== 0) return;
+	const [mx, my] = localXY(ev);
+	canvas.setPointerCapture(ev.pointerId);
+	const se = app.segments && segEdgeAt(mx, my);
 	if (se) {
-		segDrag = { ...se, moved: false };
+		drag = { type: 'seg', ...se, moved: false };
 		return;
 	}
-	const ck = app.camera && camKeyAt(ev.offsetX, ev.offsetY);
+	const ck = app.camera && camKeyAt(mx, my);
 	if (ck) {
 		if (!app.camera.selected.has(ck.id) || ev.ctrlKey || ev.metaKey) app.camera.select(ck.id, ev.ctrlKey || ev.metaKey);
 		const origTimes = new Map(app.camera.keys.filter((k) => app.camera.selected.has(k.id)).map((k) => [k.id, k.t]));
-		keyDrag = { x0: ev.offsetX, origTimes, key: ck, orig: ck.t, moved: false };
+		drag = { type: 'key', x0: mx, origTimes, key: ck, orig: ck.t, moved: false };
 		return;
 	}
-	drag = { x0: ev.offsetX, view0: { ...range() }, moved: false };
-});
-window.addEventListener('mousemove', (ev) => {
-	if (!segDrag) return;
-	const rect = canvas.getBoundingClientRect();
-	const w = canvas.clientWidth;
-	const r = range();
-	const t = snapTick(tickOf(ev.clientX - rect.left, r, w), r, w, ev.shiftKey);
-	segDrag.moved = true;
-	app.segments.setEdge(segDrag.seg, segDrag.edge, t);
-	app.segments.changed(false);
-});
-window.addEventListener('mouseup', () => {
-	if (!segDrag) return;
-	const moved = segDrag.moved;
-	segDrag = null;
-	if (moved) app.segments.changed(true);
+	drag = { type: 'pan', x0: mx, view0: { ...range() }, moved: false };
 });
 
-// Перетаскивание ключей камеры по времени; одиночный ключ липнет к событиям (Shift — без привязки).
-window.addEventListener('mousemove', (ev) => {
-	if (!keyDrag) return;
-	const rect = canvas.getBoundingClientRect();
-	const mx = ev.clientX - rect.left;
+canvas.addEventListener('pointermove', (ev) => {
+	const [mx, my] = localXY(ev);
 	const w = canvas.clientWidth;
 	const r = range();
-	const dx = mx - keyDrag.x0;
-	if (Math.abs(dx) > 2) keyDrag.moved = true;
-	if (!keyDrag.moved) return;
-	let dt = (dx / (w - PAD_L - PAD_R)) * (r.end - r.start);
-	if (keyDrag.origTimes.size === 1 && !ev.shiftKey) {
-		const target = keyDrag.orig + dt;
-		const tx = xOf(target, r, w);
-		let snap = null;
-		let bestD = 7;
-		for (const it of app.drawn || []) {
-			const d = Math.abs(it.x - tx);
-			if (d < bestD) {
-				bestD = d;
-				snap = it.e.tick;
-			}
-		}
-		if (snap !== null) dt = snap - keyDrag.orig;
+	if (drag && drag.type === 'seg') {
+		const t = snapTick(tickOf(mx, r, w), r, w, ev.shiftKey);
+		drag.moved = true;
+		app.segments.setEdge(drag.seg, drag.edge, t);
+		app.segments.changed(false);
+		return;
 	}
-	app.camera.moveKeysTo(keyDrag.origTimes, Math.round(dt * 4) / 4);
-	app.camera.changed({ noSave: true });
-});
-window.addEventListener('mouseup', () => {
-	if (!keyDrag) return;
-	const moved = keyDrag.moved;
-	keyDrag = null;
-	if (moved) app.camera.changed();
-});
-window.addEventListener('mouseup', (ev) => {
-	if (!drag) return;
-	const wasDrag = drag.moved;
-	drag = null;
-	if (wasDrag || ev.target !== canvas) return;
-	const hit = nearestDrawn(ev.offsetX, ev.offsetY);
-	if (hit) seekWithPreroll(hit.e.tick);
-	else seek(Math.round(tickOf(ev.offsetX, range(), canvas.clientWidth)));
-});
-canvas.addEventListener('mousemove', (ev) => {
-	const w = canvas.clientWidth;
-	if (drag) {
-		const dx = ev.offsetX - drag.x0;
+	if (drag && drag.type === 'key') {
+		// Ключи камеры по времени; одиночный ключ липнет к событиям (Shift — без привязки).
+		const dx = mx - drag.x0;
+		if (Math.abs(dx) > 2) drag.moved = true;
+		if (!drag.moved) return;
+		let dt = (dx / (w - PAD_L - PAD_R)) * (r.end - r.start);
+		if (drag.origTimes.size === 1 && !ev.shiftKey) dt = snapTick(drag.orig + dt, r, w, false) - drag.orig;
+		app.camera.moveKeysTo(drag.origTimes, Math.round(dt * 4) / 4);
+		app.camera.changed({ noSave: true });
+		return;
+	}
+	if (drag && drag.type === 'pan') {
+		const dx = mx - drag.x0;
 		if (Math.abs(dx) > 3) drag.moved = true;
 		if (drag.moved) {
 			const v = drag.view0;
 			const dt = (dx / (w - PAD_L - PAD_R)) * (v.end - v.start);
 			app.view = { start: v.start - dt, end: v.end - dt };
 			drawTimeline();
+			bus.dispatchEvent(new CustomEvent('viewChanged'));
 		}
 		return;
 	}
-	if (keyDrag || segDrag) return;
-	const se = app.segments && segEdgeAt(ev.offsetX, ev.offsetY);
+	hoverTimeline(mx, my, w);
+});
+
+canvas.addEventListener('pointerup', (ev) => {
+	if (!drag) return;
+	const d = drag;
+	drag = null;
+	const [mx, my] = localXY(ev);
+	if (d.type === 'seg') {
+		if (d.moved) app.segments.changed(true);
+		return;
+	}
+	if (d.type === 'key') {
+		if (d.moved) app.camera.changed();
+		return;
+	}
+	if (d.moved) return;
+	const hit = nearestDrawn(mx, my);
+	if (hit) seekWithPreroll(hit.e.tick);
+	else seek(Math.round(tickOf(mx, range(), canvas.clientWidth)));
+});
+
+function hoverTimeline(mx, my, w) {
+	const tip = $('tooltip');
+	const se = app.segments && segEdgeAt(mx, my);
 	if (se) {
 		canvas.style.cursor = 'col-resize';
-		const tip = $('tooltip');
 		tip.textContent = `${se.seg.name}: ${se.edge === 'in' ? 'начало' : 'конец'} — тянуть (Shift — без привязки)`;
 		tip.classList.remove('hidden');
 		const half = tip.offsetWidth / 2;
@@ -956,10 +986,9 @@ canvas.addEventListener('mousemove', (ev) => {
 		tip.style.top = `${canvas.clientHeight - 24}px`;
 		return;
 	}
-	const ck = app.camera && camKeyAt(ev.offsetX, ev.offsetY);
-	const hit = ck ? null : nearestDrawn(ev.offsetX, ev.offsetY);
+	const ck = app.camera && camKeyAt(mx, my);
+	const hit = ck ? null : nearestDrawn(mx, my);
 	app.hoverEvent = hit;
-	const tip = $('tooltip');
 	canvas.style.cursor = ck ? 'ew-resize' : 'crosshair';
 	if (ck) {
 		const idx = app.camera.keys.indexOf(ck) + 1;
@@ -978,34 +1007,38 @@ canvas.addEventListener('mousemove', (ev) => {
 		tip.classList.add('hidden');
 	}
 	drawTimeline();
-});
-canvas.addEventListener('mouseleave', () => {
+}
+
+canvas.addEventListener('pointerleave', () => {
+	if (drag) return;
 	app.hoverEvent = null;
 	$('tooltip').classList.add('hidden');
 	drawTimeline();
 });
+
+// Масштаб колесом (общий для таймлайна и секвенсора)
+function zoomView(atTick, factor) {
+	const r = range();
+	const start = atTick - (atTick - r.start) * factor;
+	const end = atTick + (r.end - atTick) * factor;
+	if (end - start < 64) return; // не меньше секунды
+	const full = fullRange();
+	app.view = end - start >= full.end - full.start ? null : { start, end };
+	drawTimeline();
+	bus.dispatchEvent(new CustomEvent('viewChanged'));
+}
+
 canvas.addEventListener(
 	'wheel',
 	(ev) => {
 		ev.preventDefault();
-		const w = canvas.clientWidth;
-		const r = range();
-		const at = tickOf(ev.offsetX, r, w);
-		const k = ev.deltaY > 0 ? 1.25 : 0.8;
-		let start = at - (at - r.start) * k;
-		let end = at + (r.end - at) * k;
-		if (end - start < 64) return; // не меньше секунды
-		const full = fullRange();
-		if (end - start >= full.end - full.start) {
-			app.view = null;
-		} else {
-			app.view = { start, end };
-		}
-		drawTimeline();
+		const [mx] = localXY(ev);
+		zoomView(tickOf(mx, range(), canvas.clientWidth), ev.deltaY > 0 ? 1.25 : 0.8);
 	},
 	{ passive: false }
 );
-window.addEventListener('resize', drawTimeline);
+// Размер холста меняется вместе с панелью.
+watchSize(canvas, drawTimeline);
 
 // ---------------------------------------------------------------------------
 // Управление демкой
@@ -1063,14 +1096,6 @@ $('demoForm').addEventListener('submit', (ev) => {
 	if (send({ type: 'loadDemo', path: p })) log(`Разбор демки: ${p}`, 'out');
 });
 
-// Вкладки
-for (const t of document.querySelectorAll('.tab')) {
-	t.addEventListener('click', () => {
-		for (const x of document.querySelectorAll('.tab')) x.classList.toggle('active', x === t);
-		for (const b of document.querySelectorAll('.tab-body')) b.classList.toggle('hidden', b.dataset.tabBody !== t.dataset.tab);
-		bus.dispatchEvent(new CustomEvent('tabShown', { detail: t.dataset.tab }));
-	});
-}
 for (const id of ['playerFilter', 'fDeaths', 'fKills', 'fRounds', 'fBomb', 'fHs']) {
 	$(id).addEventListener('change', () => onEventsChanged(true));
 }
@@ -1078,7 +1103,7 @@ for (const id of ['playerFilter', 'fDeaths', 'fKills', 'fRounds', 'fBomb', 'fHs'
 window.addEventListener('keydown', (ev) => {
 	const t = ev.target;
 	// В текстовых полях и списках клавиши работают как обычно; чекбоксы не перехватывают пробел.
-	if (t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && t.type !== 'checkbox')) return;
+	if (isTypingTarget(t)) return;
 	if (ev.code === 'Space') {
 		ev.preventDefault();
 		send({ type: 'togglePause' });

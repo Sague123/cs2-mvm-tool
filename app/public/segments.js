@@ -19,6 +19,7 @@
 		if (save) app.saveProjectSoon();
 		render();
 		drawTimeline();
+		bus.dispatchEvent(new CustomEvent('segmentsChanged'));
 	}
 	seg.changed = changed;
 	seg.setEdge = (s, edge, tick) => {
@@ -124,7 +125,7 @@
 	$('segOut').addEventListener('click', markOut);
 	window.addEventListener('keydown', (ev) => {
 		const t = ev.target;
-		if (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || ev.ctrlKey || ev.metaKey) return;
+		if (isTypingTarget(t) || ev.ctrlKey || ev.metaKey) return;
 		if (ev.code === 'KeyI') markIn();
 		else if (ev.code === 'KeyO') markOut();
 	});

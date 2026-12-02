@@ -125,6 +125,49 @@
 		cam.graphView = null;
 	}
 
+	// --- API для секвенсора и свободной камеры -----------------------------
+	cam.liveView = null; // текущий вид в игре (от моста), { x, y, z, pitch, yaw, roll, fov }
+	cam.outView = null; // итоговый вид после нашей камеры и эффектов
+
+	// Поза на момент t: по ключам, а если ключей нет — живой вид.
+	cam.poseAt = (t) => {
+		if (cam.keys.length) return CE.evaluatePrepared(prepared(), t);
+		return cam.liveView ? { ...cam.liveView } : null;
+	};
+
+	// Поставить ключ на момент t (поза по кривой — форма пути не меняется).
+	cam.addKeyAt = (t, pose) => {
+		const v = pose || cam.poseAt(t);
+		if (!v) return null;
+		const existing = cam.keys.find((k) => Math.abs(k.t - t) < 0.5);
+		if (existing) {
+			for (const c of CH) existing[c] = v[c];
+			cam.select(existing.id);
+			cam.changed();
+			return existing;
+		}
+		const k = { id: cam.nextId++, t, interp: 'bezier' };
+		for (const c of CH) k[c] = v[c];
+		cam.keys.push(k);
+		cam.select(k.id);
+		cam.changed();
+		return k;
+	};
+
+	// Значение одного канала на момент t: правит ключ на курсоре или создаёт новый (авто-ключ).
+	cam.setChannelAt = (t, ch, value) => {
+		let k = cam.keys.find((x) => Math.abs(x.t - t) < 0.5);
+		if (!k) k = cam.addKeyAt(t);
+		if (!k) return;
+		k[ch] = value;
+		cam.changed();
+	};
+
+	bus.addEventListener('view', (e) => {
+		cam.liveView = e.detail.user || null;
+		cam.outView = e.detail.out || null;
+	});
+
 	cam.moveKeysTo = (origTimes, dt) => {
 		for (const [id, t0] of origTimes) {
 			const k = keyById(id);
@@ -341,7 +384,7 @@
 
 	window.addEventListener('keydown', (ev) => {
 		const t = ev.target;
-		if (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA') return;
+		if (isTypingTarget(t)) return;
 		if ((ev.ctrlKey || ev.metaKey) && ev.code === 'KeyC' && cam.selected.size) {
 			ev.preventDefault();
 			copySelected();
@@ -352,7 +395,7 @@
 			pasteAtPlayhead();
 			return;
 		}
-		if ((ev.ctrlKey || ev.metaKey) && ev.code === 'KeyA' && document.querySelector('.tab.active').dataset.tab === 'camera') {
+		if ((ev.ctrlKey || ev.metaKey) && ev.code === 'KeyA' && (app.isPanelVisible('camera') || app.isPanelVisible('graph'))) {
 			ev.preventDefault();
 			for (const k of cam.keys) cam.selected.add(k.id);
 			render();
@@ -694,7 +737,16 @@
 		return best;
 	}
 
-	gc.addEventListener('mousedown', (ev) => {
+	function gXY(ev) {
+		const rect = gc.getBoundingClientRect();
+		return [ev.clientX - rect.left, ev.clientY - rect.top];
+	}
+
+	gc.addEventListener('pointerdown', (ev) => {
+		if (ev.button !== 0) return;
+		gc.setPointerCapture(ev.pointerId);
+		const [ox, oy] = gXY(ev);
+		ev = { offsetX: ox, offsetY: oy, shiftKey: ev.shiftKey, ctrlKey: ev.ctrlKey, metaKey: ev.metaKey };
 		const hit = graphHit(ev.offsetX, ev.offsetY);
 		const cache = gctx._cache;
 		if (!cache) return;
@@ -721,11 +773,12 @@
 		}
 	});
 
-	window.addEventListener('mousemove', (ev) => {
-		if (!gdrag) return;
-		const rect = gc.getBoundingClientRect();
-		const mx = ev.clientX - rect.left;
-		const my = ev.clientY - rect.top;
+	gc.addEventListener('pointermove', (ev) => {
+		if (!gdrag) {
+			graphHover(ev);
+			return;
+		}
+		const [mx, my] = gXY(ev);
 		const w = gc.clientWidth;
 		const h = gc.clientHeight;
 		if (gdrag.type === 'box') {
@@ -778,10 +831,12 @@
 		cam.changed({ noSave: true });
 	});
 
-	window.addEventListener('mouseup', (ev) => {
+	gc.addEventListener('pointerup', (ev) => {
 		if (!gdrag) return;
 		const d = gdrag;
 		gdrag = null;
+		const [upX, upY] = gXY(ev);
+		ev = { offsetX: upX, offsetY: upY, ctrlKey: ev.ctrlKey, metaKey: ev.metaKey, target: gc };
 		if (d.type === 'box') {
 			const cache = gctx._cache;
 			const [xa, xb] = [Math.min(d.x0, d.x1), Math.max(d.x0, d.x1)];
@@ -815,14 +870,14 @@
 		if (d.dirty) cam.changed();
 	});
 
-	gc.addEventListener('mousemove', (ev) => {
-		if (gdrag) return;
-		const hit = graphHit(ev.offsetX, ev.offsetY);
+	function graphHover(pev) {
+		const [hx, hy] = gXY(pev);
+		const hit = graphHit(hx, hy);
 		const prev = ghover;
 		ghover = hit;
 		gc.style.cursor = hit ? 'pointer' : 'crosshair';
 		if ((prev && prev.key) !== (hit && hit.key) || (prev && prev.c) !== (hit && hit.c)) renderGraph();
-	});
+	}
 
 	gc.addEventListener(
 		'wheel',
@@ -945,6 +1000,7 @@
 		renderGraph();
 		renderTop();
 		drawTimeline();
+		bus.dispatchEvent(new CustomEvent('cameraChanged'));
 	}
 	cam.render = render;
 
@@ -955,9 +1011,7 @@
 	bus.addEventListener('tabShown', (e) => {
 		if (e.detail === 'camera') render();
 	});
-	window.addEventListener('resize', () => {
-		renderGraph();
-		renderTop();
-	});
+	watchSize(gc, renderGraph);
+	watchSize(tc, renderTop);
 	render();
 })();

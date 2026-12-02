@@ -261,8 +261,11 @@ const mainCampath = {
 
 // --- Вид камеры: «свободная камера» пользователя медленно облетает точку -----
 const sim2 = { renderedView: null, overridden: false };
+// Свободная камера HLAE (mirv_input camera): своя позиция, если задана
+const freecam = { on: false, view: null, cfg: {} };
 globalThis.__mockPawnEye = (userId) => pawn(userId).getRenderEyeOrigin();
 function userView() {
+	if (freecam.on && freecam.view) return { ...freecam.view };
 	const a = sim.tick / 640;
 	return { x: 500 * Math.cos(a), y: 500 * Math.sin(a), z: 200, rX: 10, rY: ((a * 180) / Math.PI + 180) % 360, rZ: 0, fov: 90 };
 }
@@ -343,6 +346,16 @@ function exec(cmd) {
 		case 'demo_timescale':
 			sim.timescale = Number(parts[1]) || 1;
 			break;
+		case 'mirv_input': {
+			const v = freecam.view || { ...userView() };
+			if (parts[1] === 'camera') freecam.on = true;
+			else if (parts[1] === 'end') freecam.on = false;
+			else if (parts[1] === 'position') freecam.view = { ...v, x: +parts[2], y: +parts[3], z: +parts[4] };
+			else if (parts[1] === 'angles') freecam.view = { ...v, rX: +parts[2], rZ: +parts[3], rY: +parts[4] };
+			else if (parts[1] === 'fov') freecam.view = { ...v, fov: +parts[2] };
+			else if (parts[1] === 'cfg') freecam.cfg[parts.slice(2, -1).join(' ')] = parts[parts.length - 1];
+			break;
+		}
 		case 'mirv_streams':
 			if (parts[1] === 'record') {
 				if (parts[2] === 'start') {
@@ -422,6 +435,7 @@ if (process.env.MOCK_STATE_FILE) {
 				view: sim2.renderedView,
 				overridden: sim2.overridden,
 				campathPoints: mainCampath.points.length,
+				freecam,
 				pawnEye0: pawn(0).getRenderEyeOrigin(),
 				rec
 			})

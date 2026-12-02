@@ -24,6 +24,7 @@
 | `cameraState` | `enabled` | камеру переключили командой `mvm_cam_toggle` |
 | `renderProgress` | `index`, `total`, `name`, `phase` (`seek`/`seeking`/`approach`/`recording`), `tick` | ход очереди рендера |
 | `renderDone` | `ok`, `recorded`, `error` | очередь рендера завершена / остановлена |
+| `view` | `user`, `out`: `{x, y, z, rX, rY, rZ, fov}` | ~10/с: вид игры до (`user`) и после (`out`) камеры и эффектов |
 | `error` | `message` | ошибка разбора команды |
 
 Пересылаемые события: `player_death`, `round_start`, `round_freeze_end`, `round_end`,
@@ -68,6 +69,7 @@
 | `camera` | `cmd: 'drawPath'`, `enabled`, `step` | нарисовать путь через основной `mirv_campath` (заменяет его ключи) |
 | `render` | `cmd: 'start'`, `items: [{name, from, in, out, camera, fast, pov}]`, `settings: {recordName, fps, preset, wav}` | очередь рендера: для каждого — перемотка на `from` (×8, если `fast`), `spec_player "<pov>"` (если задан), `record take <name>` + `record start` на `in`, `record end` на `out` |
 | `render` | `cmd: 'cancel'` | остановить очередь (`record end`, если идёт запись) |
+| `effects` | `shake: {enabled, onGame, amp, freq, ampKeys, freqKeys}`, `speed: {enabled, keys}`, `dolly: {enabled}` | эффекты камеры: шейк (сумма синусов, фаза по частоте — `camera-eval.js`), `demo_timescale` по дорожке (не во время перемотки / догонки), долли-зум (FOV по расстоянию до цели look-at); `keys: [{t, v, interp}]` |
 | `seekPrimed` | `fromTick`, `toTick`, `speed`, `pause` | «догонка»: `mirv_deathmsg clear`, перемотка на `fromTick`, проигрывание ×8 до `toTick`, затем скорость `speed` и пауза |
 
 Выполняет сам сервер:
@@ -88,3 +90,10 @@
 (pitch = rX, yaw = rY, roll = rZ в HLAE), `interp` — как идти к следующему ключу (`bezier` | `linear` | `hold`),
 `tan[канал] = { mode: 'auto' | 'flat' | 'linear' | 'user', in, out }` — наклоны в единицах за тик.
 Время камеры — `mirv.getDemoTime() × 64` (плавное, с интерполяцией между тиками).
+
+## Свободная камера
+
+Панель шлёт обычные `exec`: `mirv_input camera` / `mirv_input end`, `mirv_input position x y z`,
+`mirv_input angles pitch roll yaw`, `mirv_input fov f`, `mirv_input cfg <параметр> <значение>`
+(`kForwardSpeed`…, `mForwardSpeed`…, `stepFactor`, `msens`, `kPitchPositiveSpeed`…, `kFovPositiveSpeed`…,
+`rotLocalSpace`, `smooth enabled|halfTimeVec|halfTimeAng|halfTimeFov`). Текущий вид — из сообщений `view`.
