@@ -549,7 +549,8 @@
 				in: Math.floor(Number(x.in)),
 				out: Math.floor(Number(x.out)),
 				camera: x.camera === true,
-				fast: x.fast === true
+				fast: x.fast === true,
+				pov: typeof x.pov === 'string' ? x.pov.replace(/"/g, '').trim() : ''
 			}))
 			.filter((x) => Number.isFinite(x.in) && Number.isFinite(x.out) && x.out > x.in && x.from <= x.in);
 		if (items.length === 0) {
@@ -590,6 +591,7 @@
 		switch (render.phase) {
 			case 'seek':
 				exec('mirv_skip tick to ' + it.from);
+				if (it.pov) exec('spec_player "' + it.pov + '"');
 				exec('demo_resume');
 				exec('demo_timescale ' + (it.fast ? RENDER_FAST : 1));
 				setPhase('seeking');
@@ -606,6 +608,8 @@
 				if (tick === null) return;
 				if (it.fast && tick >= it.in - 96) exec('demo_timescale 1');
 				if (tick >= it.in) {
+					// после перемотки наблюдение могло сброситься — повторяем
+					if (it.pov) exec('spec_player "' + it.pov + '"');
 					camera.enabled = it.camera;
 					exec('mirv_streams record take "' + it.name + '"');
 					exec('mirv_streams record start');

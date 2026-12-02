@@ -66,7 +66,7 @@
 | `camera` | `cmd: 'set'`, `keys`, `enabled`, `holdEnds`, `lookAt?` | ключи камеры; мост считает вид каждый кадр (`camera-eval.js`); `lookAt: {steamId, part: 'eyes'\|'body', offsetZ, smooth}` — наводить pitch/yaw на игрока |
 | `camera` | `cmd: 'captureKey'` | прислать `cameraKey` для текущего вида |
 | `camera` | `cmd: 'drawPath'`, `enabled`, `step` | нарисовать путь через основной `mirv_campath` (заменяет его ключи) |
-| `render` | `cmd: 'start'`, `items: [{name, from, in, out, camera, fast}]`, `settings: {recordName, fps, preset, wav}` | очередь рендера: для каждого — перемотка на `from` (×8, если `fast`), `record take <name>` + `record start` на `in`, `record end` на `out` |
+| `render` | `cmd: 'start'`, `items: [{name, from, in, out, camera, fast, pov}]`, `settings: {recordName, fps, preset, wav}` | очередь рендера: для каждого — перемотка на `from` (×8, если `fast`), `spec_player "<pov>"` (если задан), `record take <name>` + `record start` на `in`, `record end` на `out` |
 | `render` | `cmd: 'cancel'` | остановить очередь (`record end`, если идёт запись) |
 | `seekPrimed` | `fromTick`, `toTick`, `speed`, `pause` | «догонка»: `mirv_deathmsg clear`, перемотка на `fromTick`, проигрывание ×8 до `toTick`, затем скорость `speed` и пауза |
 

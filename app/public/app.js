@@ -593,11 +593,13 @@ function draw() {
 	ctx.textBaseline = 'middle';
 
 	// Сегменты: фон, полоска снизу и название
+	app.segHits = [];
 	if (app.segments) {
 		for (const sg of app.segments.items) {
 			const x1 = xOf(sg.in, r, w);
 			const x2 = xOf(sg.out, r, w);
 			if (x2 < 0 || x1 > w) continue;
+			app.segHits.push({ x: x1, seg: sg, edge: 'in' }, { x: x2, seg: sg, edge: 'out' });
 			const active = app.segments.rendering && app.segments.items[app.segments.renderIndex] === sg;
 			ctx.fillStyle = active ? '#ff5a3622' : '#3fb95012';
 			ctx.fillRect(x1, 0, Math.max(1, x2 - x1), h - 20);
@@ -773,9 +775,46 @@ function camKeyAt(x, y) {
 	return best;
 }
 
+// Края сегментов: хватать за полоску внизу таймлайна.
+function segEdgeAt(x, y) {
+	const h = canvas.clientHeight;
+	if (y < h - 30 || y > h - 12) return null;
+	let best = null;
+	let bestD = 7;
+	for (const it of app.segHits || []) {
+		const d = Math.abs(it.x - x);
+		if (d < bestD) {
+			bestD = d;
+			best = it;
+		}
+	}
+	return best;
+}
+
+function snapTick(tick, r, w, shift) {
+	if (shift) return tick;
+	const tx = xOf(tick, r, w);
+	let snap = null;
+	let bestD = 7;
+	for (const it of app.drawn || []) {
+		const d = Math.abs(it.x - tx);
+		if (d < bestD) {
+			bestD = d;
+			snap = it.e.tick;
+		}
+	}
+	return snap !== null ? snap : tick;
+}
+
 let drag = null;
 let keyDrag = null;
+let segDrag = null;
 canvas.addEventListener('mousedown', (ev) => {
+	const se = app.segments && segEdgeAt(ev.offsetX, ev.offsetY);
+	if (se) {
+		segDrag = { ...se, moved: false };
+		return;
+	}
 	const ck = app.camera && camKeyAt(ev.offsetX, ev.offsetY);
 	if (ck) {
 		if (!app.camera.selected.has(ck.id) || ev.ctrlKey || ev.metaKey) app.camera.select(ck.id, ev.ctrlKey || ev.metaKey);
@@ -785,6 +824,23 @@ canvas.addEventListener('mousedown', (ev) => {
 	}
 	drag = { x0: ev.offsetX, view0: { ...range() }, moved: false };
 });
+window.addEventListener('mousemove', (ev) => {
+	if (!segDrag) return;
+	const rect = canvas.getBoundingClientRect();
+	const w = canvas.clientWidth;
+	const r = range();
+	const t = snapTick(tickOf(ev.clientX - rect.left, r, w), r, w, ev.shiftKey);
+	segDrag.moved = true;
+	app.segments.setEdge(segDrag.seg, segDrag.edge, t);
+	app.segments.changed(false);
+});
+window.addEventListener('mouseup', () => {
+	if (!segDrag) return;
+	const moved = segDrag.moved;
+	segDrag = null;
+	if (moved) app.segments.changed(true);
+});
+
 // Перетаскивание ключей камеры по времени; одиночный ключ липнет к событиям (Shift — без привязки).
 window.addEventListener('mousemove', (ev) => {
 	if (!keyDrag) return;
@@ -841,7 +897,18 @@ canvas.addEventListener('mousemove', (ev) => {
 		}
 		return;
 	}
-	if (keyDrag) return;
+	if (keyDrag || segDrag) return;
+	const se = app.segments && segEdgeAt(ev.offsetX, ev.offsetY);
+	if (se) {
+		canvas.style.cursor = 'col-resize';
+		const tip = $('tooltip');
+		tip.textContent = `${se.seg.name}: ${se.edge === 'in' ? 'начало' : 'конец'} — тянуть (Shift — без привязки)`;
+		tip.classList.remove('hidden');
+		const half = tip.offsetWidth / 2;
+		tip.style.left = `${Math.min(Math.max(se.x, half + 2), w - half - 2)}px`;
+		tip.style.top = `${canvas.clientHeight - 24}px`;
+		return;
+	}
 	const ck = app.camera && camKeyAt(ev.offsetX, ev.offsetY);
 	const hit = ck ? null : nearestDrawn(ev.offsetX, ev.offsetY);
 	app.hoverEvent = hit;

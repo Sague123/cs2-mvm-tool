@@ -26,6 +26,15 @@
 	$('skyColorDefault').addEventListener('click', () => run('mirv_sky color default'));
 	$('skyClouds').addEventListener('change', () => run(`mirv_sky clouds draw ${$('skyClouds').checked ? 1 : 0}`));
 
+	// --- HUD ----------------------------------------------------------------
+	for (const cb of document.querySelectorAll('[data-cvar]')) {
+		cb.addEventListener('change', () => run(`${cb.dataset.cvar} ${cb.checked ? cb.dataset.on : cb.dataset.off}`));
+	}
+	$('cvarUnlock').addEventListener('click', () => {
+		run('mirv_cvar_unhide_all');
+		run('mirv_cvar_unlock_sv_cheats');
+	});
+
 	// --- Флешки -----------------------------------------------------------
 	let noflashTimer = null;
 	$('noflash').addEventListener('input', () => {

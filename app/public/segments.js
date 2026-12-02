@@ -21,6 +21,11 @@
 		drawTimeline();
 	}
 	seg.changed = changed;
+	seg.setEdge = (s, edge, tick) => {
+		tick = Math.round(tick);
+		if (edge === 'in') s.in = Math.max(0, Math.min(tick, s.out - 8));
+		else s.out = Math.max(tick, s.in + 8);
+	};
 
 	function currentTick() {
 		return app.state && app.state.tick != null ? app.state.tick : null;
@@ -31,7 +36,14 @@
 	}
 
 	function addSegment(a, b, name) {
-		const s = { id: seg.nextId++, name: name || defaultName(seg.items.length + 1), in: Math.round(Math.min(a, b)), out: Math.round(Math.max(a, b)), camera: false };
+		const s = {
+			id: seg.nextId++,
+			name: name || defaultName(seg.items.length + 1),
+			in: Math.round(Math.min(a, b)),
+			out: Math.round(Math.max(a, b)),
+			camera: false,
+			pov: ''
+		};
 		if (s.out - s.in < 8) {
 			log('Сегмент слишком короткий', 'err');
 			return null;
@@ -45,7 +57,7 @@
 	// ---------------------------------------------------------------------
 	app.projectParts.segments = {
 		get: () => ({
-			items: seg.items.map(({ name, in: a, out: b, camera }) => ({ name, in: a, out: b, camera })),
+			items: seg.items.map(({ name, in: a, out: b, camera, pov }) => ({ name, in: a, out: b, camera, pov })),
 			record: {
 				name: $('recName').value,
 				fps: Number($('recFps').value) || 60,
@@ -59,7 +71,14 @@
 			seg.nextId = 1;
 			for (const x of (data && data.items) || []) {
 				if (Number.isFinite(x.in) && Number.isFinite(x.out) && x.out > x.in) {
-					seg.items.push({ id: seg.nextId++, name: String(x.name || defaultName(seg.nextId)), in: x.in, out: x.out, camera: !!x.camera });
+					seg.items.push({
+						id: seg.nextId++,
+						name: String(x.name || defaultName(seg.nextId)),
+						in: x.in,
+						out: x.out,
+						camera: !!x.camera,
+						pov: typeof x.pov === 'string' ? x.pov : ''
+					});
 				}
 			}
 			const r = data && data.record;
@@ -125,6 +144,14 @@
 	// Авто: киллы игрока -> сегменты (авто-POV)
 	// ---------------------------------------------------------------------
 	function refreshPlayers() {
+		const dl = $('segPovList');
+		if (dl) {
+			const names = playerNames();
+			if ([...dl.options].map((o) => o.value).join('\n') !== names.join('\n')) {
+				dl.textContent = '';
+				for (const n of names) dl.append(new Option(n, n));
+			}
+		}
 		const sel = $('segAutoPlayer');
 		const cur = sel.value;
 		const names = playerNames();
@@ -171,11 +198,12 @@
 				last.kills++;
 			} else ranges.push(r);
 		}
-		const base = player.replace(/[^A-Za-z0-9_\-]/g, '_').replace(/^_+|_+$/g, '') || 'player';
+		const base = player.replace(/[^A-Za-z0-9_\-]+/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '') || 'player';
 		let n = 0;
 		for (const r of ranges) {
 			n++;
-			addSegment(r.in, r.out, `${base}_${String(n).padStart(2, '0')}${r.kills > 1 ? '_' + r.kills + 'k' : ''}`);
+			const sgm = addSegment(r.in, r.out, `${base}_${String(n).padStart(2, '0')}${r.kills > 1 ? '_' + r.kills + 'k' : ''}`);
+			if (sgm) sgm.pov = player;
 		}
 		log(`Создано сегментов: ${ranges.length} (киллов: ${kills.length})`, 'out');
 		changed();
@@ -229,6 +257,13 @@
 				})
 			);
 			td(fmtTime(tickToTime(s.out - s.in)));
+			const pov = inp(s.pov || '', 'text', (v) => {
+				s.pov = v.trim();
+				changed();
+			});
+			pov.placeholder = '—';
+			pov.setAttribute('list', 'segPovList');
+			td(pov);
 			const cb = document.createElement('input');
 			cb.type = 'checkbox';
 			cb.checked = s.camera;
@@ -278,7 +313,7 @@
 					fast = true;
 				}
 			}
-			return { name: s.name, from, in: s.in, out: s.out, camera: s.camera, fast };
+			return { name: s.name, from, in: s.in, out: s.out, camera: s.camera, fast, pov: s.pov || '' };
 		});
 		if (prime && app.killfeedActive !== true) log('Подсказка: настройте киллфид во вкладке «Киллфид»', 'out');
 		const settings = {

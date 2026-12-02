@@ -190,6 +190,7 @@
 									<th>Начало</th>
 									<th>Конец</th>
 									<th>Длит.</th>
+									<th title="Ник игрока: перед записью — spec_player (наблюдать от его лица)">POV</th>
 									<th title="Включать камеру из вкладки «Камера» на время сегмента">Камера</th>
 									<th></th>
 									<th></th>
@@ -198,6 +199,7 @@
 							<tbody></tbody>
 						</table>
 					</div>
+					<datalist id="segPovList"></datalist>
 					<h4>Запись (mirv_streams)</h4>
 					<div class="row">
 						<input id="recName" type="text" placeholder="Папка записи (mirv_streams record name), например C:\renders\movie" spellcheck="false" />
@@ -328,6 +330,14 @@
 						<button id="skyColorApply">Применить цвет</button>
 						<button id="skyColorDefault">Сброс</button>
 						<label class="check"><input type="checkbox" id="skyClouds" checked /> облака</label>
+					</div>
+					<h4>HUD</h4>
+					<div class="row">
+						<label class="check"><input type="checkbox" data-cvar="cl_draw_only_deathnotices" data-on="1" data-off="0" /> только киллфид</label>
+						<label class="check"><input type="checkbox" data-cvar="cl_drawhud" data-on="0" data-off="1" /> скрыть весь HUD</label>
+						<label class="check"><input type="checkbox" data-cvar="crosshair" data-on="0" data-off="1" /> скрыть прицел</label>
+						<label class="check"><input type="checkbox" data-cvar="spec_show_xray" data-on="0" data-off="1" /> без X-ray</label>
+						<button id="cvarUnlock" title="mirv_cvar_unhide_all + mirv_cvar_unlock_sv_cheats — если команда не срабатывает">Разблокировать cvar</button>
 					</div>
 					<h4>Вспышки</h4>
 					<div class="row">
